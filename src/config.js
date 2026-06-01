@@ -1,0 +1,180 @@
+import { v5 as uuidv5 } from 'uuid';
+
+/** Runtime configuration keys exposed on `window.__WORLDVIEW_CONFIG__`. */
+const RUNTIME_KEYS = {
+  wsUrl: 'WORLDVIEW_WS_URL',
+  tileUrlTemplate: 'WORLDVIEW_TILE_URL_TEMPLATE',
+  glyphUrlTemplate: 'WORLDVIEW_GLYPH_URL_TEMPLATE',
+  ownshipDisEntityId: 'WORLDVIEW_OWNSHIP_DIS_ENTITY_ID',
+  simCenterLat: 'WORLDVIEW_SIM_CENTER_LAT',
+  simCenterLon: 'WORLDVIEW_SIM_CENTER_LON',
+  namespaceUuid: 'WORLDVIEW_NAMESPACE_UUID',
+  platformSystemName: 'WORLDVIEW_PLATFORM_SYSTEM_NAME',
+  missionName: 'WORLDVIEW_MISSION_NAME',
+};
+
+/** Build host/protocol-aware defaults for local and deployed environments. */
+export function defaultAppConfig(hostname, protocol = 'http:') {
+  const safeHost = hostname || 'localhost';
+  const secureOrigin = protocol === 'https:';
+  const wsScheme = secureOrigin ? 'wss' : 'ws';
+  const httpScheme = secureOrigin ? 'https' : 'http';
+
+  return {
+    wsUrl: `${wsScheme}://${safeHost}:21400`,
+    tileUrlTemplate: `${httpScheme}://${safeHost}:21501/v4/{z}/{x}/{y}.mvt`,
+    glyphUrlTemplate: `${httpScheme}://${safeHost}:21500/fonts/{fontstack}/{range}.pbf`,
+    ownshipDisEntityId: 1,
+    simCenterLat: 36.0143,
+    simCenterLon: -75.6676,
+    namespaceUuid: '507e1ce1-1111-4444-8888-507e1ce11111',
+  };
+}
+
+/** Read runtime overrides injected by the container entrypoint script. */
+export function readRuntimeConfig() {
+  const cfg = globalThis?.__WORLDVIEW_CONFIG__;
+  if (!cfg || typeof cfg !== 'object') return {};
+  return cfg;
+}
+
+/** Return a trimmed runtime value when present and non-empty. */
+export function pickStringValue(runtimeConfig, runtimeKey) {
+  const runtimeValue = runtimeConfig?.[runtimeKey];
+  if (typeof runtimeValue === 'string' && runtimeValue.trim() !== '') {
+    return runtimeValue.trim();
+  }
+
+  return null;
+}
+
+/** Resolve runtime config with validation and built-in fallbacks. */
+export function resolveAppConfig(options = {}) {
+  const runtimeConfig = options.runtimeConfig ?? readRuntimeConfig();
+  const hostname = options.hostname ?? globalThis?.location?.hostname ?? 'localhost';
+  const protocol = options.protocol ?? globalThis?.location?.protocol ?? 'http:';
+  const defaults = defaultAppConfig(hostname, protocol);
+
+  const wsUrl = pickStringValue(
+    runtimeConfig,
+    RUNTIME_KEYS.wsUrl,
+  ) ?? defaults.wsUrl;
+
+  const tileUrlTemplate = pickStringValue(
+    runtimeConfig,
+    RUNTIME_KEYS.tileUrlTemplate,
+  ) ?? defaults.tileUrlTemplate;
+
+  const glyphUrlTemplate = pickStringValue(
+    runtimeConfig,
+    RUNTIME_KEYS.glyphUrlTemplate,
+  ) ?? defaults.glyphUrlTemplate;
+
+  const ownshipDisEntityId = parseIntegerWithFallback(
+    pickStringValue(runtimeConfig, RUNTIME_KEYS.ownshipDisEntityId),
+    defaults.ownshipDisEntityId,
+    'WORLDVIEW_OWNSHIP_DIS_ENTITY_ID',
+  );
+
+  const simCenterLat = parseBoundedNumberWithFallback(
+    pickStringValue(runtimeConfig, RUNTIME_KEYS.simCenterLat),
+    defaults.simCenterLat,
+    -90,
+    90,
+    'WORLDVIEW_SIM_CENTER_LAT',
+  );
+
+  const simCenterLon = parseBoundedNumberWithFallback(
+    pickStringValue(runtimeConfig, RUNTIME_KEYS.simCenterLon),
+    defaults.simCenterLon,
+    -180,
+    180,
+    'WORLDVIEW_SIM_CENTER_LON',
+  );
+
+  const namespaceUuid = pickStringValue(
+    runtimeConfig,
+    RUNTIME_KEYS.namespaceUuid,
+  ) ?? defaults.namespaceUuid;
+
+  const platformSystemName = pickStringValue(
+    runtimeConfig,
+    RUNTIME_KEYS.platformSystemName,
+  );
+
+  const missionName = pickStringValue(
+    runtimeConfig,
+    RUNTIME_KEYS.missionName,
+  );
+
+  const derivedUciMappings = generateDerivedUciMappings({
+    namespaceUuid,
+    platformSystemName,
+    missionName,
+  });
+
+  return {
+    wsUrl,
+    tileUrlTemplate,
+    glyphUrlTemplate,
+    ownshipDisEntityId,
+    simCenterLat,
+    simCenterLon,
+    namespaceUuid,
+    platformSystemName,
+    missionName,
+    derivedUciMappings,
+  };
+}
+
+/** Parse an integer option or fall back with a warning. */
+export function parseIntegerWithFallback(value, fallback, keyName) {
+  if (value == null) return fallback;
+
+  const normalized = String(value).trim();
+  if (!/^[+-]?\d+$/.test(normalized)) {
+    console.warn(`[worldview] invalid ${keyName}=${JSON.stringify(value)}; using default ${fallback}`);
+    return fallback;
+  }
+
+  const parsed = Number.parseInt(normalized, 10);
+  if (Number.isFinite(parsed)) return parsed;
+
+  console.warn(`[worldview] invalid ${keyName}=${JSON.stringify(value)}; using default ${fallback}`);
+  return fallback;
+}
+
+/** Parse a bounded number option or fall back with a warning. */
+export function parseBoundedNumberWithFallback(value, fallback, min, max, keyName) {
+  if (value == null) return fallback;
+  const parsed = Number(value);
+  if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+    return parsed;
+  }
+  console.warn(`[worldview] invalid ${keyName}=${JSON.stringify(value)}; using default ${fallback}`);
+  return fallback;
+}
+
+/** Generate UUIDv5 derivations based on the configured namespace and inputs. */
+export function generateDerivedUciMappings(options) {
+  const { namespaceUuid, platformSystemName, missionName } = options;
+  const mappings = {
+    platformSystemId: null,
+    missionId: null,
+  };
+
+  if (!namespaceUuid) return mappings;
+
+  try {
+    if (platformSystemName) {
+      mappings.platformSystemId = uuidv5(platformSystemName, namespaceUuid);
+    }
+    if (missionName) {
+      mappings.missionId = uuidv5(missionName, namespaceUuid);
+    }
+  } catch (error) {
+    console.error('[worldview] Error deriving UUID mappings:', error);
+  }
+
+  return mappings;
+}

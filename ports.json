@@ -1,0 +1,14 @@
+[
+  {
+    "variable": "WORLDVIEW_CLIENT_PORT",
+    "default": 21500,
+    "protocol": "http",
+    "description": "CesiumJS viewer (nginx)"
+  },
+  {
+    "variable": "WORLDVIEW_TILESERVER_PORT",
+    "default": 21501,
+    "protocol": "http",
+    "description": "PMTiles vector tile server"
+  }
+]

@@ -1,0 +1,46 @@
+# Worldview — Default compose
+#
+# Runs the published Worldview client image and Tileserver. Local source
+# builds use the compose.build.yaml overlay via `make compose-build-up`.
+#
+# For source-mounted development, use the dev overlay (compose.dev.yaml).
+
+services:
+  cesiumjs-client:
+    image: registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/viz/worldview:latest
+    ports:
+      - "${WORLDVIEW_CLIENT_PORT:-21500}:80"
+    environment:
+      # Optional explicit endpoint overrides. Leave unset to let the browser
+      # derive host/protocol defaults from the page origin.
+      WORLDVIEW_WS_URL: ${WORLDVIEW_WS_URL:-}
+      WORLDVIEW_TILE_URL_TEMPLATE: ${WORLDVIEW_TILE_URL_TEMPLATE:-}
+      WORLDVIEW_GLYPH_URL_TEMPLATE: ${WORLDVIEW_GLYPH_URL_TEMPLATE:-}
+      WORLDVIEW_OWNSHIP_DIS_ENTITY_ID: ${WORLDVIEW_OWNSHIP_DIS_ENTITY_ID:-1}
+      WORLDVIEW_SIM_CENTER_LAT: ${WORLDVIEW_SIM_CENTER_LAT:-36.0143}
+      WORLDVIEW_SIM_CENTER_LON: ${WORLDVIEW_SIM_CENTER_LON:--75.6676}
+      WORLDVIEW_NAMESPACE_UUID: ${WORLDVIEW_NAMESPACE_UUID-507e1ce1-1111-4444-8888-507e1ce11111}
+      WORLDVIEW_PLATFORM_SYSTEM_NAME: ${WORLDVIEW_PLATFORM_SYSTEM_NAME-supercell}
+      WORLDVIEW_MISSION_NAME: ${WORLDVIEW_MISSION_NAME-mission}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost/ || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  tileserver:
+    image: docker.io/protomaps/go-pmtiles:v1.30.1
+    ports:
+      - "${WORLDVIEW_TILESERVER_PORT:-21501}:8080"
+    volumes:
+      - ./tiledata:/data:ro,Z
+    command: serve /data --cors=*
+    healthcheck:
+      test: ["CMD", "/go-pmtiles", "show", "/data/v4.pmtiles"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped

@@ -1,0 +1,21 @@
+# Dev overlay — uses builder image for local rebuild capability.
+#
+# Usage:
+#   podman-compose -f compose.yaml -f compose.dev.yaml up
+#   podman-compose -f compose.yaml -f compose.dev.yaml up --build
+#
+# Overrides the cesiumjs-client service to use the builder image with source
+# mounted in, so you can rebuild inside the container without building
+# a new runtime image each time.
+
+services:
+  cesiumjs-client:
+    build:
+      context: .
+      dockerfile: Containerfile
+      target: builder
+    image: registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/viz/worldview/builder:latest
+    volumes:
+      - .:/workspace:Z
+    working_dir: /workspace
+    command: sh -c "mkdir -p public/fonts && WORLDVIEW_RUNTIME_CONFIG_PATH=public/runtime-config.js sh ./docker/40-runtime-config.sh && npm ci && [ -f /tmp/fonts.zip ] || curl -fsSL -o /tmp/fonts.zip https://github.com/openmaptiles/fonts/releases/download/v2.0/v2.0.zip && unzip -qo /tmp/fonts.zip -d public/fonts/ && npm run start -- --host 0.0.0.0 --port 80"

@@ -1,0 +1,63 @@
+# Global ARGs — MUST be before the first FROM so --build-arg values
+# substitute into FROM instructions. ARGs declared between stages are
+# stage-scoped and --build-arg will NOT override them in FROM lines.
+#
+# Locally these default to empty, so builder-cache resolves to the local
+# builder stage. In CI, build-runtime passes:
+#   BUILDER_PREFIX=registry.gitlab.com/group/project/  (note trailing slash)
+#   BUILDER_TAG=:abc1234
+# which resolves to "FROM registry.gitlab.com/group/project/builder:abc1234",
+# pulling the cached builder instead of rebuilding from source.
+ARG BUILD_IMAGE=docker.io/library/node:24.11.0-alpine
+ARG RUNTIME_IMAGE=docker.io/library/nginx:alpine
+ARG BUILDER_PREFIX=
+ARG BUILDER_TAG=
+
+# ---- Dev / Builder Base ----
+FROM ${BUILD_IMAGE} AS dev
+
+# Install build tools: curl/unzip for font fetch, make for CI targets
+RUN apk add --no-cache curl unzip make
+
+WORKDIR /workspace
+
+# ---- Builder ----
+FROM dev AS builder
+WORKDIR /build
+
+# Prime dependency cache before full source copy.
+COPY package*.json ./
+RUN npm ci
+
+# Download Open Sans Regular PBF glyphs for Mapbox styling offline.
+ENV FONT_ZIP_SHA256=3a7a6c2dcd940a840aa6ffac8f39758252a667a0b329945b071fb44bf00e7f47
+RUN mkdir -p public/fonts
+RUN curl -fsSL -o /tmp/fonts.zip https://github.com/openmaptiles/fonts/releases/download/v2.0/v2.0.zip
+RUN echo "${FONT_ZIP_SHA256}  /tmp/fonts.zip" | sha256sum -c -
+
+COPY . .
+
+RUN unzip -qo /tmp/fonts.zip -d public/fonts/
+
+# Build the application
+RUN npm run build
+
+# ---- Builder Cache ----
+FROM ${BUILDER_PREFIX}builder${BUILDER_TAG} AS builder-cache
+
+# ---- Runtime ----
+FROM ${RUNTIME_IMAGE} AS runtime
+# Remove default nginx static assets
+RUN rm -rf /usr/share/nginx/html/*
+# Copy static assets from builder-cache stage
+COPY --from=builder-cache /build/dist /usr/share/nginx/html
+# Generate runtime-config.js from container environment on startup.
+COPY docker/40-runtime-config.sh /docker-entrypoint.d/40-runtime-config.sh
+RUN chmod +x /docker-entrypoint.d/40-runtime-config.sh
+
+EXPOSE 80
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
+  CMD wget -q -O /dev/null http://localhost/ || exit 1
+
+CMD ["nginx", "-g", "daemon off;"]

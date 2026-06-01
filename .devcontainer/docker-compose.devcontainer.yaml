@@ -1,0 +1,10 @@
+services:
+  cesiumjs-client:
+    build:
+      context: .
+      dockerfile: Containerfile
+      target: builder
+    volumes:
+      - .:/workspace:Z
+    # Keep the container running so the devcontainer can attach
+    command: /bin/sh -c "while sleep 1000; do :; done"

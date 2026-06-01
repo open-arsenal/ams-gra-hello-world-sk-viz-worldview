@@ -1,0 +1,858 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Worldview</title>
+    <style>
+        :root {
+            --hud-gap: 8px;
+            --top-banner-height: 62px;
+            --hud-cyan: #8fd3ff;
+            --hud-cyan-dim: #5e93bc;
+            --hud-orange: #f0ad4e;
+            --hud-bg: rgba(7, 16, 30, 0.72);
+            --hud-panel-bg: rgba(9, 22, 40, 0.62);
+            --hud-border: rgba(132, 193, 232, 0.52);
+            --hud-glow: rgba(95, 162, 209, 0.28);
+            --text-main: #e3efff;
+            --text-dim: #93aeca;
+
+            /* Status Colors */
+            --status-online-color: #8dffb5;
+            --status-online-text: #44ff80;
+            --status-online-border: rgba(68, 255, 128, 0.72);
+            --status-online-shadow: rgba(68, 255, 128, 0.4);
+            --status-online-bg: rgba(13, 61, 26, 0.85);
+
+            --status-offline-color: #ff8888;
+            --status-offline-text: #ff4444;
+            --status-offline-border: rgba(255, 68, 68, 0.78);
+            --status-offline-shadow: rgba(255, 68, 68, 0.4);
+            --status-offline-bg: rgba(61, 13, 13, 0.85);
+
+            --status-degraded-color: #ffcc44;
+            --status-degraded-text: #ffcc44;
+            --status-degraded-border: rgba(255, 204, 68, 0.72);
+            --status-degraded-shadow: rgba(255, 204, 68, 0.4);
+            --status-degraded-bg: rgba(61, 48, 13, 0.85);
+        }
+
+        html, body {
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: #000;
+            font-family: "Consolas", "Menlo", "Monaco", monospace;
+            color: var(--text-main);
+        }
+
+        #cesiumContainer {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+        }
+
+        /* Hide Cesium default attribution/footer strip */
+        .cesium-viewer-bottom {
+            display: none !important;
+        }
+
+        #cockpit-overlay {
+            position: absolute;
+            inset: 0;
+            z-index: 9999;
+            pointer-events: none;
+        }
+
+        /* Outer decorative border removed per request */
+
+        .top-banner {
+            position: absolute;
+            top: var(--hud-gap);
+            left: var(--hud-gap);
+            right: var(--hud-gap);
+            height: var(--top-banner-height);
+            box-sizing: border-box;
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            align-items: center;
+            gap: 12px;
+            padding: 10px 14px;
+            border: 1px solid var(--hud-border);
+            background: linear-gradient(to bottom, rgba(6, 24, 40, 0.85), var(--hud-bg));
+            box-shadow: 0 0 20px var(--hud-glow);
+            pointer-events: auto;
+        }
+
+        .banner-block {
+            min-width: 0;
+        }
+
+        .banner-left { justify-self: start; }
+        .banner-center { justify-self: center; text-align: center; }
+        .banner-right { justify-self: end; display: flex; gap: 8px; }
+
+        .time-row {
+            display: flex;
+            gap: 26px;
+            align-items: flex-start;
+            justify-content: center;
+        }
+
+        .status-row {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            white-space: nowrap;
+        }
+
+        .top-stat-block {
+            width: 96px;
+            text-align: center;
+        }
+
+        .top-stat-block .time-value {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 18px;
+        }
+
+        .time-block {
+            text-align: center;
+        }
+
+        .time-title {
+            font-size: 10px;
+            letter-spacing: 0.16em;
+            text-transform: uppercase;
+            color: var(--text-dim);
+            margin-bottom: 3px;
+        }
+
+        .time-value {
+            font-size: 14px;
+            color: var(--text-main);
+            letter-spacing: 0.05em;
+        }
+
+        .label {
+            font-size: 10px;
+            letter-spacing: 0.18em;
+            text-transform: uppercase;
+            color: var(--text-dim);
+            margin-bottom: 3px;
+        }
+
+        .value {
+            font-size: 14px;
+            color: var(--text-main);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .side-panel {
+            position: absolute;
+            top: calc(var(--hud-gap) + var(--top-banner-height) + var(--hud-gap));
+            bottom: var(--hud-gap);
+            width: 270px;
+            padding: 14px;
+            border: 1px solid var(--hud-border);
+            background: linear-gradient(to bottom, var(--hud-panel-bg), rgba(2, 8, 16, 0.48));
+            box-shadow: 0 0 14px rgba(0, 0, 0, 0.45), 0 0 12px var(--hud-glow);
+            overflow: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            pointer-events: auto;
+        }
+
+        .side-panel.left { left: var(--hud-gap); }
+        .side-panel.right { right: var(--hud-gap); }
+
+        .panel-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid rgba(77, 241, 255, 0.35);
+            padding-bottom: 6px;
+            gap: 8px;
+        }
+
+        .panel-header-left {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+        }
+
+        .panel-title {
+            margin: 0;
+            font-size: 12px;
+            letter-spacing: 0.12em;
+            text-transform: uppercase;
+            color: var(--hud-cyan);
+            white-space: nowrap;
+        }
+
+        .panel-collapse {
+            pointer-events: auto;
+            width: 20px;
+            height: 20px;
+            border: 1px solid var(--hud-border);
+            background: rgba(8, 20, 30, 0.85);
+            color: var(--text-main);
+            font-size: 14px;
+            line-height: 1;
+            padding: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            font-family: inherit;
+        }
+
+        .side-panel.side-panel-collapsed {
+            width: auto;
+            min-width: 0;
+            padding: 0;
+            border: none;
+            background: none;
+            box-shadow: none;
+            overflow: visible;
+        }
+
+        .side-panel.side-panel-collapsed .panel-header {
+            justify-content: center;
+            border-bottom: none;
+            padding: 0;
+        }
+
+        .side-panel.side-panel-collapsed .panel-title,
+        .side-panel.side-panel-collapsed .panel-toggle,
+        .side-panel.side-panel-collapsed .panel-header-left > :not(.panel-collapse),
+        .side-panel.side-panel-collapsed > :not(.panel-header) {
+            display: none;
+        }
+
+        .panel-toggle {
+            pointer-events: auto;
+            background: rgba(8, 20, 30, 0.85);
+            color: var(--text-main);
+            border: 1px solid var(--hud-border);
+            font-size: 10px;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            padding: 4px 8px;
+            cursor: pointer;
+            font-family: inherit;
+            transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+        }
+
+        .panel-toggle-on {
+            background: rgba(16, 74, 39, 0.9);
+            color: #8dffb5;
+            border-color: rgba(98, 214, 143, 0.9);
+        }
+
+        .panel-toggle-off {
+            background: rgba(82, 20, 20, 0.92);
+            color: #ffadad;
+            border-color: rgba(230, 112, 112, 0.9);
+        }
+
+        .metric-row {
+            display: flex;
+            justify-content: space-between;
+            font-size: 12px;
+            gap: 8px;
+        }
+
+        .metric-name { color: var(--text-dim); }
+        .metric-value { color: var(--text-main); }
+
+        .panel-section-title {
+            margin-top: 8px;
+            font-size: 10px;
+            letter-spacing: 0.15em;
+            text-transform: uppercase;
+            color: var(--hud-orange);
+        }
+
+        .entity-list {
+            flex: 1;
+            border: 1px solid rgba(77, 241, 255, 0.24);
+            background: rgba(0, 0, 0, 0.22);
+            padding: 0;
+            font-size: 12px;
+            color: var(--text-main);
+            overflow: auto;
+        }
+
+        .sim-entity-list {
+            max-height: clamp(140px, 28vh, 340px);
+            overflow-y: auto;
+            overflow-x: hidden;
+        }
+
+        .track-table {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+        }
+
+        .track-table th,
+        .track-table td {
+            padding: 6px 8px;
+            border-bottom: 1px solid rgba(77, 241, 255, 0.16);
+            font-size: 11px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .track-table th {
+            position: sticky;
+            top: 0;
+            background: rgba(3, 18, 33, 0.95);
+            color: var(--text-dim);
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            z-index: 1;
+        }
+
+        .track-table td:nth-child(2),
+        .track-table td:nth-child(3),
+        .track-table th:nth-child(2),
+        .track-table th:nth-child(3) {
+            text-align: right;
+        }
+
+        .track-empty {
+            padding: 10px 8px;
+            color: var(--text-dim);
+            font-size: 11px;
+        }
+
+        .platform-status-badge {
+            position: absolute;
+            top: calc(var(--hud-gap) + var(--top-banner-height));
+            left: 50%;
+            transform: translateX(-50%);
+            min-width: 160px;
+            padding: 8px 24px;
+            text-align: center;
+            pointer-events: none;
+            display: flex;
+            justify-content: center;
+        }
+
+        .platform-status-badge::before {
+            content: '';
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            z-index: -1;
+            background: linear-gradient(90deg, rgba(20, 32, 48, 0.88), rgba(9, 22, 40, 0.72));
+            border: 1px solid rgba(132, 193, 232, 0.68);
+            border-top: none;
+            box-shadow: 0 8px 18px rgba(95, 162, 209, 0.32);
+        }
+
+        .platform-status-badge-inner {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        .platform-status-label {
+            font-size: 9px;
+            letter-spacing: 0.18em;
+            margin-right: -0.18em; /* offset the spacing of the last letter so true center works */
+            text-transform: uppercase;
+            color: var(--text-dim);
+            margin-bottom: 2px;
+        }
+
+        .platform-status-value {
+            font-size: 14px;
+            font-weight: bold;
+            letter-spacing: 0.12em;
+            margin-right: -0.12em; /* offset the spacing of the last letter so true center works */
+            text-transform: uppercase;
+            color: #ffcc66;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        .platform-status-value .mode-badge {
+            font-size: 10px;
+            font-weight: normal;
+            margin-top: 2px;
+        }
+
+        .platform-status-green::before {
+            border-color: var(--status-online-border);
+            box-shadow: 0 8px 18px var(--status-online-shadow);
+        }
+
+        .platform-status-green .platform-status-value { color: var(--status-online-color); }
+
+        .platform-status-yellow::before {
+            border-color: var(--status-degraded-border);
+            box-shadow: 0 8px 18px var(--status-degraded-shadow);
+        }
+
+        .platform-status-yellow .platform-status-value { color: var(--status-degraded-color); }
+
+        .platform-status-red::before {
+            border-color: var(--status-offline-border);
+            box-shadow: 0 8px 18px var(--status-offline-shadow);
+        }
+
+        .platform-status-red .platform-status-value { color: var(--status-offline-color); }
+
+        .platform-status-unknown::before {
+            border-color: rgba(255, 204, 102, 0.72);
+            box-shadow: 0 8px 18px rgba(255, 204, 102, 0.18);
+        }
+
+        .platform-status-unknown .platform-status-value { color: #ffcc66; }
+
+        .ownship-card {
+            border: 1px solid rgba(132, 193, 232, 0.35);
+            background: rgba(10, 24, 40, 0.45);
+            padding: 8px;
+            font-size: 11px;
+            display: grid;
+            grid-template-columns: auto 1fr;
+            gap: 4px 10px;
+        }
+
+        .ownship-key { color: var(--text-dim); text-transform: uppercase; font-size: 10px; letter-spacing: 0.05em; white-space: nowrap; }
+        .ownship-val { color: var(--text-main); }
+
+        .track-group-title {
+            margin-top: 6px;
+            font-size: 10px;
+            letter-spacing: 0.12em;
+            text-transform: uppercase;
+            color: var(--hud-orange);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .group-toggle {
+            pointer-events: auto;
+            background: rgba(8, 20, 30, 0.85);
+            color: var(--text-main);
+            border: 1px solid var(--hud-border);
+            font-size: 9px;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            padding: 2px 6px;
+            cursor: pointer;
+            font-family: inherit;
+            transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+        }
+
+        .group-toggle-on {
+            background: rgba(16, 74, 39, 0.9);
+            color: #8dffb5;
+            border-color: rgba(98, 214, 143, 0.9);
+        }
+
+        .group-toggle-off {
+            background: rgba(82, 20, 20, 0.92);
+            color: #ffadad;
+            border-color: rgba(230, 112, 112, 0.9);
+        }
+
+        .track-name {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .track-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background-color: currentColor;
+            box-shadow: 0 0 4px currentColor;
+            flex: 0 0 auto;
+        }
+
+        #viewModeButton,
+        #fullscreenButton {
+            background-color: rgba(8, 20, 30, 0.85);
+            color: var(--text-main);
+            border: 1px solid var(--hud-border);
+            padding: 7px 10px;
+            font-size: 10px;
+            cursor: pointer;
+            border-radius: 0;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            font-family: inherit;
+        }
+
+        #viewModeButton {
+            width: 120px;
+        }
+
+        #fullscreenButton {
+            width: 34px;
+            padding: 7px 0;
+            font-size: 14px;
+            line-height: 1;
+            text-transform: none;
+        }
+
+        #viewModeButton:hover,
+        #fullscreenButton:hover {
+            background-color: rgba(24, 49, 66, 0.9);
+        }
+
+        #ws-status {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 10px;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            border: 1px solid transparent;
+            transition: background-color 0.3s, color 0.3s;
+        }
+
+        #map-hover-card {
+            position: absolute;
+            z-index: 10020;
+            min-width: 220px;
+            max-width: 280px;
+            padding: 8px 10px;
+            border: 1px solid var(--hud-border);
+            background: rgba(4, 12, 22, 0.92);
+            box-shadow: 0 0 16px rgba(0, 0, 0, 0.45), 0 0 10px var(--hud-glow);
+            color: var(--text-main);
+            font-size: 11px;
+            pointer-events: none;
+            display: none;
+        }
+
+        #map-hover-card .hover-title {
+            font-size: 12px;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            margin-bottom: 6px;
+            color: var(--text-main);
+        }
+
+        #map-hover-card .hover-grid {
+            display: grid;
+            grid-template-columns: auto 1fr;
+            column-gap: 8px;
+            row-gap: 3px;
+        }
+
+        #map-hover-card .k {
+            color: var(--text-dim);
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+
+        #map-hover-card .v {
+            text-align: right;
+        }
+
+        .ws-status-connected {
+            background-color: var(--status-online-bg);
+            color: var(--status-online-text);
+            border-color: var(--status-online-border);
+        }
+
+        .ws-status-disconnected {
+            background-color: var(--status-offline-bg);
+            color: var(--status-offline-text);
+            border-color: var(--status-offline-border);
+        }
+
+        .uci-subsystem-list,
+        .uci-ew-log {
+            border: 1px solid rgba(77, 241, 255, 0.24);
+            background: rgba(0, 0, 0, 0.22);
+            min-height: 84px;
+            flex: 1;
+            overflow-y: auto;
+            padding: 6px;
+        }
+
+        .text-health-unknown { color: var(--text-dim); }
+        .text-health-green { color: var(--status-online-text); text-shadow: 0 0 7px var(--status-online-shadow); }
+        .text-health-yellow { color: var(--status-degraded-text); text-shadow: 0 0 7px var(--status-degraded-shadow); }
+        .text-health-red { color: var(--status-offline-text); text-shadow: 0 0 7px var(--status-offline-shadow); }
+        .text-stale { color: var(--text-dim); }
+
+        .uci-empty-state {
+            color: var(--text-dim);
+            font-size: 11px;
+            padding: 4px 2px;
+        }
+
+        .mode-badge {
+            font-weight: bold;
+            margin-right: 4px;
+        }
+        .mode-badge-live { color: #4ade80; }
+        .mode-badge-simulated { color: #60a5fa; }
+        .mode-badge-test { color: #facc15; }
+        .mode-badge-unknown { color: #9ca3af; }
+
+        .uci-ew-log {
+            margin: 0;
+            list-style: none;
+            font-size: 11px;
+            color: var(--text-main);
+        }
+
+        .uci-ew-log li {
+            border-bottom: 1px solid rgba(77, 241, 255, 0.14);
+            padding: 5px 2px;
+        }
+
+        .uci-ew-log-primary {
+            color: #dff4ff;
+            font-size: 11px;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+        }
+
+        .uci-ew-log-details {
+            color: var(--text-dim);
+            font-size: 10px;
+            margin-top: 2px;
+            line-height: 1.35;
+        }
+
+        .uci-alert-popups {
+            position: absolute;
+            top: 33vh;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10010;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+            width: min(520px, calc(100vw - 40px));
+            pointer-events: none;
+        }
+
+        .uci-alert-popup {
+            width: 100%;
+            box-sizing: border-box;
+            padding: 10px 16px;
+            border: 1px solid rgba(255, 204, 102, 0.82);
+            background: linear-gradient(90deg, rgba(56, 23, 8, 0.92), rgba(12, 22, 34, 0.82));
+            box-shadow: 0 0 18px rgba(255, 204, 102, 0.28);
+            color: #ffe2a3;
+            font-size: 13px;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            text-align: center;
+            opacity: 1;
+            transform: translateY(0);
+            transition: opacity 0.35s ease, transform 0.35s ease;
+        }
+
+        .uci-alert-popup-expiring {
+            opacity: 0;
+            transform: translateY(-8px);
+        }
+
+        .uci-alert-title {
+            font-weight: 700;
+        }
+
+        .uci-alert-meta {
+            color: rgba(255, 226, 163, 0.82);
+            font-size: 10px;
+            margin-top: 3px;
+        }
+
+        .uci-alert-details {
+            color: #fff2c8;
+            font-size: 11px;
+            margin-top: 5px;
+            letter-spacing: 0.04em;
+            line-height: 1.35;
+            text-transform: none;
+        }
+
+        .uci-alert-informational,
+        .uci-alert-advisory {
+            border-color: rgba(143, 211, 255, 0.82);
+            background: linear-gradient(90deg, rgba(8, 36, 56, 0.92), rgba(12, 22, 34, 0.82));
+            box-shadow: 0 0 18px rgba(143, 211, 255, 0.24);
+            color: #dff4ff;
+        }
+
+        .uci-alert-caution {
+            border-color: rgba(255, 204, 68, 0.82);
+            box-shadow: 0 0 18px rgba(255, 204, 68, 0.3);
+        }
+
+        .uci-alert-warning {
+            border-color: rgba(255, 68, 68, 0.86);
+            background: linear-gradient(90deg, rgba(74, 14, 14, 0.94), rgba(20, 22, 34, 0.86));
+            box-shadow: 0 0 20px rgba(255, 68, 68, 0.34);
+            color: #ffd0d0;
+        }
+
+        .uci-alert-unknown {
+            border-color: rgba(180, 180, 180, 0.72);
+            color: #e4e4e4;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+    </style>
+</head>
+<body>
+    <div id="cesiumContainer"></div>
+
+    <div id="cockpit-overlay">
+        <div class="top-banner">
+            <div class="banner-block banner-left">
+                <div class="status-row">
+                    <div class="time-block top-stat-block">
+                        <div class="time-title">Status</div>
+                        <div class="time-value"><span id="ws-status" class="ws-status-disconnected">DISCONNECTED</span></div>
+                    </div>
+                    <div class="time-block top-stat-block">
+                        <div class="time-title">Last Data</div>
+                        <div class="time-value" id="top-last-update">--</div>
+                    </div>
+                    <div class="time-block top-stat-block">
+                        <div class="time-title">Packets</div>
+                        <div class="time-value" id="top-packet-count">0</div>
+                    </div>
+                </div>
+            </div>
+            <div class="banner-block banner-center">
+                <div class="time-row">
+                    <div class="time-block">
+                        <div class="time-title">Mission Time</div>
+                        <div class="time-value" id="mission-time-utc">--:--:--Z</div>
+                    </div>
+                    <div class="time-block">
+                        <div class="time-title">Local Time</div>
+                        <div class="time-value" id="mission-time-local">--:--:--</div>
+                    </div>
+                </div>
+            </div>
+            <div class="banner-block banner-right">
+                <button id="viewModeButton" type="button">View: Orbit</button>
+                <button id="fullscreenButton" type="button" title="Toggle fullscreen" aria-label="Toggle fullscreen">⛶</button>
+            </div>
+        </div>
+
+        <div id="platform-status-badge" class="platform-status-badge platform-status-red" style="display: none;" aria-live="polite">
+            <div class="platform-status-badge-inner">
+                <div class="platform-status-label">Platform Status</div>
+                <div class="platform-status-value" id="platform-status-value">Offline</div>
+            </div>
+        </div>
+
+        <section class="side-panel left" id="sim-panel">
+            <div class="panel-header">
+                <div class="panel-header-left">
+                    <button id="sim-panel-collapse" class="panel-collapse" type="button" aria-label="Collapse Simulation Data panel">−</button>
+                    <h2 class="panel-title">Simulation Data</h2>
+                </div>
+                <button id="sim-visibility-toggle" class="panel-toggle" type="button">On</button>
+            </div>
+            <div class="track-group-title"><span>Ownship</span><button id="ownship-group-toggle" class="group-toggle group-toggle-on" type="button">On</button></div>
+            <div class="ownship-card">
+                <div class="ownship-key">Name</div><div class="ownship-val" id="ownship-name">--</div>
+                <div class="ownship-key">Alt HAE (ft)</div><div class="ownship-val" id="ownship-alt">--</div>
+                <div class="ownship-key">Vel (kts)</div><div class="ownship-val" id="ownship-vel">--</div>
+                <div class="ownship-key">Pos</div><div class="ownship-val" id="ownship-pos">--</div>
+                <div class="ownship-key">Autopilot</div><div class="ownship-val" id="ownship-ap">--</div>
+            </div>
+            <div class="track-group-title"><span>Moving Entities (<span id="sim-moving-count">0</span>)</span><button id="moving-group-toggle" class="group-toggle group-toggle-on" type="button">On</button></div>
+            <div class="entity-list sim-entity-list">
+                <table class="track-table" aria-label="Moving simulation tracks">
+                    <thead>
+                        <tr>
+                            <th style="width: 50%">Name</th>
+                            <th style="width: 25%">Alt HAE (ft)</th>
+                            <th style="width: 25%">Vel (kts)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sim-moving-rows"></tbody>
+                </table>
+                <div class="track-empty" id="sim-moving-empty">No moving entities.</div>
+            </div>
+
+            <div class="track-group-title"><span>Fixed Entities (<span id="sim-fixed-count">0</span>)</span><button id="fixed-group-toggle" class="group-toggle group-toggle-on" type="button">On</button></div>
+            <div class="entity-list sim-entity-list">
+                <table class="track-table" aria-label="Fixed simulation tracks">
+                    <thead>
+                        <tr>
+                            <th style="width: 60%">Name</th>
+                            <th style="width: 40%">Alt HAE (ft)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sim-fixed-rows"></tbody>
+                </table>
+                <div class="track-empty" id="sim-fixed-empty">No fixed entities.</div>
+            </div>
+        </section>
+
+        <section class="side-panel right" id="perceived-panel">
+            <div class="panel-header">
+                <div class="panel-header-left">
+                    <button id="perceived-panel-collapse" class="panel-collapse" type="button" aria-label="Collapse Perceived Data panel">−</button>
+                    <h2 class="panel-title">Perceived Data</h2>
+                </div>
+                <button id="perceived-visibility-toggle" class="panel-toggle" type="button">Off</button>
+            </div>
+            <div class="panel-section-title">Subsystems</div>
+            <div id="uci-subsystems-list" class="uci-subsystem-list" aria-label="Subsystem statuses">
+                <div class="uci-empty-state">No subsystems reported.</div>
+            </div>
+            <div class="panel-section-title">Services</div>
+            <div id="uci-services-list" class="uci-subsystem-list" aria-label="Service statuses">
+                <div class="uci-empty-state">No services reported.</div>
+            </div>
+            <div class="panel-section-title">RF Signal Reports</div>
+            <ol id="uci-ew-log" class="uci-ew-log" aria-label="RF signal report log">
+                <li class="uci-empty-state" id="uci-ew-log-empty">No reports received.</li>
+            </ol>
+            <div class="panel-section-title">IR Detections</div>
+            <ol id="uci-ir-log" class="uci-ew-log" aria-label="IR detection log">
+                <li class="uci-empty-state" id="uci-ir-log-empty">No detections received.</li>
+            </ol>
+        </section>
+
+        <div id="uci-alert-popups" class="uci-alert-popups" aria-live="polite" aria-atomic="false"></div>
+        <div id="map-hover-card"></div>
+    </div>
+
+    <script src="/runtime-config.js"></script>
+    <script type="module" src="/src/main.js"></script>
+</body>
+</html>

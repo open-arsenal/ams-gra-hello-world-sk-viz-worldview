@@ -1,0 +1,19 @@
+{
+  "name": "Worldview Dev",
+  "dockerComposeFile": [
+    "../compose.yaml",
+    "docker-compose.devcontainer.yaml"
+  ],
+  "service": "cesiumjs-client",
+  "workspaceFolder": "/workspace",
+  "postCreateCommand": "npm ci && mkdir -p public/fonts && [ -f /tmp/fonts.zip ] || curl -fsSL -o /tmp/fonts.zip https://github.com/openmaptiles/fonts/releases/download/v2.0/v2.0.zip && unzip -qo /tmp/fonts.zip -d public/fonts/",
+  "postAttachCommand": "npm run start -- --host 0.0.0.0 --port 80",
+  "forwardPorts": [80, 41500, 41501],
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "dbaeumer.vscode-eslint"
+      ]
+    }
+  }
+}
