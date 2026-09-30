@@ -6,11 +6,10 @@ dist/
 build/
 tiledata/
 compose*.yaml
-Makefile
-scripts/
-docs/
-README.md
-CONTRIBUTING.md
+!compose.yaml
+!compose.build.yaml
+!compose.dev.yaml
+docs/api/
 .env*
 vite.log
 test.mvt

@@ -1,0 +1,299 @@
+{
+  "name": "MapLibre World",
+  "glyphs": "",
+  "layers": [
+    {
+      "id": "background",
+      "type": "fill",
+      "paint": {
+        "fill-color": "#05080f",
+        "fill-antialias": false
+      },
+      "source": "background"
+    },
+    {
+      "id": "coastline",
+      "type": "line",
+      "paint": {
+        "line-blur": 0.5,
+        "line-color": "#1f3a5e",
+        "line-width": {
+          "stops": [
+            [
+              0,
+              2
+            ],
+            [
+              6,
+              6
+            ],
+            [
+              14,
+              9
+            ],
+            [
+              22,
+              18
+            ]
+          ]
+        }
+      },
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "visibility": "visible"
+      },
+      "source": "map",
+      "source-layer": "countries"
+    },
+    {
+      "id": "countries-fill",
+      "type": "fill",
+      "paint": {
+        "fill-color": "#0b1220"
+      },
+      "source": "map",
+      "source-layer": "countries"
+    },
+    {
+      "id": "countries-boundary",
+      "type": "line",
+      "paint": {
+        "line-color": "#335d86",
+        "line-width": {
+          "stops": [
+            [
+              1,
+              1
+            ],
+            [
+              6,
+              2
+            ],
+            [
+              14,
+              6
+            ],
+            [
+              22,
+              12
+            ]
+          ]
+        },
+        "line-opacity": {
+          "stops": [
+            [
+              3,
+              0.5
+            ],
+            [
+              6,
+              1
+            ]
+          ]
+        }
+      },
+      "layout": {
+        "line-cap": "round",
+        "line-join": "round",
+        "visibility": "visible"
+      },
+      "source": "map",
+      "source-layer": "countries"
+    },
+    {
+      "id": "geolines",
+      "type": "line",
+      "paint": {
+        "line-color": "#16283d",
+        "line-opacity": 1,
+        "line-dasharray": [
+          3,
+          3
+        ]
+      },
+      "filter": [
+        "all",
+        [
+          "!=",
+          "name",
+          "International Date Line"
+        ]
+      ],
+      "source": "map",
+      "source-layer": "geolines"
+    },
+    {
+      "id": "geolines-label",
+      "type": "symbol",
+      "paint": {
+        "text-color": "#dcecff",
+        "text-halo-blur": 1,
+        "text-halo-color": "#000000",
+        "text-halo-width": 1
+      },
+      "filter": [
+        "all",
+        [
+          "!=",
+          "name",
+          "International Date Line"
+        ]
+      ],
+      "layout": {
+        "text-font": [
+          "Open Sans Semibold"
+        ],
+        "text-size": {
+          "stops": [
+            [
+              2,
+              12
+            ],
+            [
+              6,
+              16
+            ]
+          ]
+        },
+        "text-field": "{name}",
+        "symbol-placement": "line"
+      },
+      "source": "map",
+      "source-layer": "geolines"
+    },
+    {
+      "id": "countries-label",
+      "type": "symbol",
+      "paint": {
+        "text-color": "#dcecff",
+        "text-halo-blur": {
+          "stops": [
+            [
+              2,
+              0.2
+            ],
+            [
+              6,
+              0
+            ]
+          ]
+        },
+        "text-halo-color": "#000000",
+        "text-halo-width": {
+          "stops": [
+            [
+              2,
+              1
+            ],
+            [
+              6,
+              1.6
+            ]
+          ]
+        }
+      },
+      "layout": {
+        "text-font": [
+          "Open Sans Semibold"
+        ],
+        "text-size": {
+          "stops": [
+            [
+              2,
+              10
+            ],
+            [
+              4,
+              12
+            ],
+            [
+              6,
+              16
+            ]
+          ]
+        },
+        "text-field": {
+          "stops": [
+            [
+              2,
+              "{ABBREV}"
+            ],
+            [
+              4,
+              "{NAME}"
+            ]
+          ]
+        },
+        "visibility": "visible",
+        "text-max-width": 10,
+        "text-transform": {
+          "stops": [
+            [
+              0,
+              "uppercase"
+            ],
+            [
+              2,
+              "none"
+            ]
+          ]
+        }
+      },
+      "source": "map",
+      "source-layer": "centroids"
+    }
+  ],
+  "bearing": 0,
+  "sources": {
+    "map": {
+      "type": "vector",
+      "minzoom": 0,
+      "maxzoom": 6
+    },
+    "background": {
+      "type": "geojson",
+      "data": {
+        "type": "Feature",
+        "properties": {},
+        "geometry": {
+          "type": "Polygon",
+          "coordinates": [
+            [
+              [
+                -180,
+                -85.0511287798066
+              ],
+              [
+                180,
+                -85.0511287798066
+              ],
+              [
+                180,
+                85.0511287798066
+              ],
+              [
+                -180,
+                85.0511287798066
+              ],
+              [
+                -180,
+                -85.0511287798066
+              ]
+            ]
+          ]
+        }
+      }
+    }
+  },
+  "version": 8,
+  "metadata": {
+    "worldview": {
+      "attribution": {
+        "text": "MapLibre / Natural Earth · Rendered with MapTiler Desktop",
+        "url": "https://maplibre.org/"
+      },
+      "notice": "Generalized world map for orientation, not street or navigation data. Zooming adds no geographic detail."
+    }
+  }
+}

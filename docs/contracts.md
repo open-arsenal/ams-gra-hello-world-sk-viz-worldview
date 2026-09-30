@@ -204,12 +204,44 @@ DR model, velocity, acceleration, orientation, type metadata, appearance).
 - **Direction:** Output
 - **External party:** PMTiles tileserver (`go-pmtiles`)
 - **Transport:** HTTP
-- **Default endpoint template:** `http://<host>:21501/v4/{z}/{x}/{y}.mvt`
+- **Default endpoint template:** `http://<host>:21501/world/{z}/{x}/{y}.mvt`
 - **Format:** Mapbox Vector Tile (`.mvt`)
+- **Selection:** For a host file at `./tiledata/region.pmtiles`, set
+  `WORLDVIEW_MAP_FILE=/tiledata/region.pmtiles`. The default tile URL uses
+  `/region/{z}/{x}/{y}.mvt`.
+- **Metadata:** When Worldview builds the tile URL from the filename, it first
+  requests `GET /<archive-name>/metadata`. The JSON response must contain
+  `vector_layers`, an array of objects whose `id` fields name the available layers.
+  Each `id` must be a string containing more than whitespace. The list must include
+  every layer used by the style's `map` vector source. GeoJSON stored in the style
+  itself does not need to appear in this list.
+- **Overrides:** Setting `WORLDVIEW_TILE_URL_TEMPLATE` to a URL skips this check.
+  That tile server does not need to provide metadata.
+
+This check only confirms that the tile server lists the layers the style needs.
+It does not inspect the tiles or test whether the map and labels display correctly.
+
+Use each style with its matching map data:
+
+- `world.json` (the default): MapLibre `world.pmtiles`.
+- `v4.json`: Protomaps v4 data, either the full archive or a regional extract.
+
+Renaming `world.pmtiles` to `v4.pmtiles` does not change its contents or make it
+work with `v4.json`.
 
 #### Error handling
 
-- Tile request failures surface as missing map tiles; entity rendering continues.
+- Style and metadata requests each have a five-second deadline including body reads.
+  The map renderer then has ten seconds to initialize.
+- Map loading does not delay the viewer, grid, entities or WebSocket connection.
+  Worldview does not switch to an external map if the selected map fails.
+- Invalid settings or styles, failed metadata checks, initialization failures and
+  reported tile errors disable only the optional map.
+- Cleanup cancels map requests and removes event listeners before destroying the
+  map provider. If initialization finishes after cancellation, its result is
+  ignored. Worldview does not retry automatically; correct the problem and reload.
+  If the map is blank without a reported error, inspect tile and font requests
+  in the browser and check that the style matches the map data.
 
 ### Browser → Worldview static frontend
 
@@ -217,7 +249,40 @@ DR model, velocity, acceleration, orientation, type metadata, appearance).
 - **External party:** Browser user agent
 - **Transport:** HTTP
 - **Default endpoint:** `http://<host>:21500`
-- **Served assets:** built JS/CSS bundle, Cesium assets, `runtime-config.js`
+- **Served assets:** built JS/CSS bundle, Cesium assets, `runtime-config.js`,
+  `/map-styles/world.json`, `/map-styles/v4.json`, and bundled PBF glyphs
+
+#### Map style format
+
+`WORLDVIEW_MAP_STYLE` selects a map style file from Worldview's `/map-styles/`
+directory, such as `world.json` or `v4.json`.
+
+Templates use style-spec version 8 and exactly one vector source named `map`. Its layers require
+a nonempty `source-layer`. Additional sources may contain embedded GeoJSON object
+data, never a remote data URL; their layers reference the source without a
+`source-layer`. All layers require a defined source and unique IDs. Source-less
+background layers are not supported by this renderer. Source URLs, additional vector or
+raster sources, and sprites are rejected.
+
+Runtime configuration supplies `sources.map.tiles` and, where the template
+declares glyphs, `glyphs`. Geometry, paint/layout and filter expressions are
+interpreted by the existing renderer, not reimplemented by the loader. The world
+style applies a dark tactical palette matching the Cesium grid background and
+`v4.json`. Its constant ocean background is a filled, embedded polygon covering
+the Web Mercator extent because the renderer discards background layers. See
+[MapLibre style source, license, and modifications](../LICENSES/maplibre-demotiles/README.md).
+
+The style sets the tile zoom levels: 0–6 for `world.json` and 0–14 for `v4.json`.
+These limits do not restrict camera zoom. Beyond the most detailed tiles,
+zooming closer enlarges the map without adding detail. Worldview does not
+hide the MapLibre World map based on zoom.
+
+`metadata.worldview.attribution` requires nonblank `text` and an absolute HTTP(S)
+`url`; optional `metadata.worldview.notice` is a string shown in the attribution
+link's tooltip. A compact corner credit uses text content and validated links,
+never metadata HTML, while the map is active. Map errors appear in the same
+corner; routine loading and success messages stay hidden. This remains separate
+from the live-feed status and the hidden Cesium credits strip.
 
 #### Error handling
 
@@ -236,3 +301,7 @@ DR model, velocity, acceleration, orientation, type metadata, appearance).
 - Only predefined `WORLDVIEW_*` keys are emitted.
 - Unset keys are omitted; browser fallback defaults apply.
 - Values are escaped for safe single-quoted JS string embedding.
+- `WORLDVIEW_MAP_STYLE` and `WORLDVIEW_MAP_FILE` treat control characters, such as
+  line breaks, as invalid rather than removing them. Invalid settings disable
+  only the map, not the live simulation display.
+- See [configuration](configuration.md) for accepted filenames and default values.

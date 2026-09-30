@@ -7,12 +7,82 @@ include:
 
 # All versioned image references in one place — update here, not in jobs.
 variables:
+  RUNNER_TAG_LINUX_AMD64_MEDIUM: "saas-linux-medium-amd64"
+  RUNNER_TAG_LINUX_AMD64_LARGE: "saas-linux-large-amd64"
+  RUNNER_TAG_LINUX_ARM64_MEDIUM: "saas-linux-medium-arm64"
+  RUNNER_TAG_LINUX_ARM64_LARGE: "saas-linux-large-arm64"
   CI_IMAGE_PREFIX: ""
   AST_ENABLE_MR_PIPELINES: "true"
   BUILDAH_IMAGE: "${CI_IMAGE_PREFIX}quay.io/buildah/stable:v1.43.0-immutable"
+  RELEASE_CLI_IMAGE: "${CI_IMAGE_PREFIX}registry.gitlab.com/gitlab-org/release-cli:v0.24.0"
   TILESERVER_IMAGE: "docker.io/protomaps/go-pmtiles:v1.30.1"
   BUILD_IMAGE: "${CI_IMAGE_PREFIX}docker.io/library/node:24.11.0-alpine"
   RUNTIME_IMAGE: "${CI_IMAGE_PREFIX}docker.io/library/nginx:alpine"
+
+container_scanning:
+  stage: test
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  needs:
+    - job: build-runtime-amd64
+      optional: true
+  variables:
+    CS_IMAGE: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-amd64"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+
+container_scanning_arm64:
+  extends: container_scanning
+  stage: test
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_MEDIUM
+  needs:
+    - job: build-runtime-arm64
+      optional: true
+  variables:
+    CS_IMAGE: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-arm64"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+
+secret_detection:
+  stage: test
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+
+kics-iac-sast:
+  stage: test
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+
+semgrep-sast:
+  stage: test
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+
+gemnasium-dependency_scanning:
+  stage: test
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
 
 workflow:
   rules:
@@ -28,21 +98,24 @@ stages:
   - build-builder
   - validate
   - build
+  - manifest
   - test
   - sbom
   - release
 
 # ── Build Builder (first — all subsequent stages use this image) ──────────────
 
-build-builder:
+build-builder-amd64:
   stage: build-builder
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_LARGE
   image: $BUILDAH_IMAGE
   rules:
     - if: $CI_COMMIT_TAG
       when: never
     - when: on_success
   variables:
-    BUILDER_IMAGE_SHA: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
+    BUILDER_IMAGE_SHA: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-amd64"
   before_script:
     - buildah --version
     - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
@@ -51,42 +124,88 @@ build-builder:
       buildah bud --target builder
       --build-arg BUILD_IMAGE="${BUILD_IMAGE}"
       -t "${BUILDER_IMAGE_SHA}" -f Containerfile .
-    - buildah push "${BUILDER_IMAGE_SHA}"
     - |
-      EXTRA_TAG="${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_REF_SLUG}"
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah push --retry 0 "${BUILDER_IMAGE_SHA}" && break
+      done || exit 1
+    - |
+      EXTRA_TAG="${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_REF_SLUG}-amd64"
       buildah tag "${BUILDER_IMAGE_SHA}" "${EXTRA_TAG}"
-      buildah push "${EXTRA_TAG}"
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah push --retry 0 "${EXTRA_TAG}" && break
+      done || exit 1
+      echo "Pushed ${BUILDER_IMAGE_SHA} and ${EXTRA_TAG}"
+
+build-builder-arm64:
+  stage: build-builder
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_LARGE
+  image: $BUILDAH_IMAGE
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - when: on_success
+  variables:
+    BUILDER_IMAGE_SHA: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-arm64"
+  before_script:
+    - buildah --version
+    - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
+  script:
+    - >-
+      buildah bud --target builder
+      --build-arg BUILD_IMAGE="${BUILD_IMAGE}"
+      -t "${BUILDER_IMAGE_SHA}" -f Containerfile .
+    - |
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah push --retry 0 "${BUILDER_IMAGE_SHA}" && break
+      done || exit 1
+    - |
+      EXTRA_TAG="${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_REF_SLUG}-arm64"
+      buildah tag "${BUILDER_IMAGE_SHA}" "${EXTRA_TAG}"
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah push --retry 0 "${EXTRA_TAG}" && break
+      done || exit 1
       echo "Pushed ${BUILDER_IMAGE_SHA} and ${EXTRA_TAG}"
 
 # ── Validate (all run in the builder image, parallel) ─────────────────────────
 
-check:
+validate-amd64:
   stage: validate
-  image: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  image: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-amd64"
   needs:
-    - job: build-builder
+    - job: build-builder-amd64
       optional: true
   before_script:
     - npm ci
   script:
-    - make host-check
+    - make host-gate
 
-test:
+validate-arm64:
   stage: validate
-  image: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_MEDIUM
+  image: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-arm64"
   needs:
-    - job: build-builder
+    - job: build-builder-arm64
       optional: true
   before_script:
     - npm ci
   script:
-    - make host-test
+    - make host-gate
 
 audit:
   stage: validate
-  image: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  image: "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-amd64"
   needs:
-    - job: build-builder
+    - job: build-builder-amd64
       optional: true
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -106,39 +225,156 @@ audit:
 
 # ── Build (runtime image, after validation passes) ────────────────────────────
 
-build-runtime:
+build-runtime-amd64:
   stage: build
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_LARGE
   image: $BUILDAH_IMAGE
   rules:
     - if: $CI_COMMIT_TAG
       when: never
     - when: on_success
   variables:
-    IMAGE_SHA: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}"
+    IMAGE_SHA: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-amd64"
     BUILDER_PREFIX: "${CI_REGISTRY_IMAGE}/"
-    BUILDER_TAG: ":${CI_COMMIT_SHORT_SHA}"
+    BUILDER_TAG: ":${CI_COMMIT_SHORT_SHA}-amd64"
   before_script:
     - buildah --version
     - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
   script:
     - >-
       buildah bud
+      --format docker
       --build-arg BUILD_IMAGE="${BUILD_IMAGE}"
       --build-arg RUNTIME_IMAGE="${RUNTIME_IMAGE}"
       --build-arg BUILDER_PREFIX="${BUILDER_PREFIX}"
       --build-arg BUILDER_TAG="${BUILDER_TAG}"
       -t "${IMAGE_SHA}" -f Containerfile .
-    - buildah push "${IMAGE_SHA}"
     - |
-      EXTRA_TAG="${CI_REGISTRY_IMAGE}:${CI_COMMIT_REF_SLUG}"
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah push --retry 0 "${IMAGE_SHA}" && break
+      done || exit 1
+    - |
+      EXTRA_TAG="${CI_REGISTRY_IMAGE}:${CI_COMMIT_REF_SLUG}-amd64"
       buildah tag "${IMAGE_SHA}" "${EXTRA_TAG}"
-      buildah push "${EXTRA_TAG}"
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah push --retry 0 "${EXTRA_TAG}" && break
+      done || exit 1
       echo "Pushed ${IMAGE_SHA} and ${EXTRA_TAG}"
+
+build-runtime-arm64:
+  stage: build
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_LARGE
+  image: $BUILDAH_IMAGE
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - when: on_success
+  variables:
+    IMAGE_SHA: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-arm64"
+    BUILDER_PREFIX: "${CI_REGISTRY_IMAGE}/"
+    BUILDER_TAG: ":${CI_COMMIT_SHORT_SHA}-arm64"
+  before_script:
+    - buildah --version
+    - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
+  script:
+    - >-
+      buildah bud
+      --format docker
+      --build-arg BUILD_IMAGE="${BUILD_IMAGE}"
+      --build-arg RUNTIME_IMAGE="${RUNTIME_IMAGE}"
+      --build-arg BUILDER_PREFIX="${BUILDER_PREFIX}"
+      --build-arg BUILDER_TAG="${BUILDER_TAG}"
+      -t "${IMAGE_SHA}" -f Containerfile .
+    - |
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah push --retry 0 "${IMAGE_SHA}" && break
+      done || exit 1
+    - |
+      EXTRA_TAG="${CI_REGISTRY_IMAGE}:${CI_COMMIT_REF_SLUG}-arm64"
+      buildah tag "${IMAGE_SHA}" "${EXTRA_TAG}"
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah push --retry 0 "${EXTRA_TAG}" && break
+      done || exit 1
+      echo "Pushed ${IMAGE_SHA} and ${EXTRA_TAG}"
+
+# ── Manifest (stitch archs) ──────────────────────────────────────────────────
+
+manifest-builder:
+  stage: manifest
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  image: $BUILDAH_IMAGE
+  needs:
+    - build-builder-amd64
+    - build-builder-arm64
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - when: on_success
+  before_script:
+    - buildah --version
+    - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
+  script:
+    - SHA_MANIFEST="${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
+    - buildah manifest create "$SHA_MANIFEST"
+    - buildah manifest add "$SHA_MANIFEST" "docker://${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-amd64"
+    - buildah manifest add "$SHA_MANIFEST" "docker://${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-arm64"
+    - |
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah manifest push --all --retry 0 "$SHA_MANIFEST" "docker://$SHA_MANIFEST" && break
+      done || exit 1
+    - REF_MANIFEST="${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_REF_SLUG}"
+    - |
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah manifest push --all --retry 0 "$SHA_MANIFEST" "docker://$REF_MANIFEST" && break
+      done || exit 1
+
+manifest-runtime:
+  stage: manifest
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  image: $BUILDAH_IMAGE
+  needs:
+    - build-runtime-amd64
+    - build-runtime-arm64
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - when: on_success
+  before_script:
+    - buildah --version
+    - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
+  script:
+    - SHA_MANIFEST="${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}"
+    - buildah manifest create "$SHA_MANIFEST"
+    - buildah manifest add "$SHA_MANIFEST" "docker://${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-amd64"
+    - buildah manifest add "$SHA_MANIFEST" "docker://${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-arm64"
+    - |
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah manifest push --all --retry 0 "$SHA_MANIFEST" "docker://$SHA_MANIFEST" && break
+      done || exit 1
+    - REF_MANIFEST="${CI_REGISTRY_IMAGE}:${CI_COMMIT_REF_SLUG}"
+    - |
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah manifest push --all --retry 0 "$SHA_MANIFEST" "docker://$REF_MANIFEST" && break
+      done || exit 1
 
 # ── Promote (tag-triggered — retag SHA images to release tag) ─────────────────
 
 promote-images:
   stage: build
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
   image: $BUILDAH_IMAGE
   rules:
     - if: $CI_COMMIT_TAG =~ /^v[0-9]/
@@ -146,12 +382,20 @@ promote-images:
     - buildah --version
     - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
   script:
-    - buildah pull "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
-    - buildah pull "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}"
-    - buildah tag "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}" "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}"
-    - buildah tag "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}" "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
-    - buildah push "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}"
-    - buildah push "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
+    - buildah manifest create "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}"
+    - buildah manifest add --all "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}" "docker://${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
+    - buildah manifest create "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
+    - buildah manifest add --all "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}" "docker://${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}"
+    - |
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah manifest push --all --retry 0 "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}" "docker://${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}" && break
+      done || exit 1
+    - |
+      for _ in 1 2 3 4 5; do
+        sleep 3
+        buildah manifest push --all --retry 0 "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}" "docker://${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}" && break
+      done || exit 1
     - |
       IS_STABLE_TAG=false
       IS_PROTECTED_TAG=false
@@ -171,10 +415,19 @@ promote-images:
       fi
 
       if [ "${IS_STABLE_TAG}" = true ] && [ "${IS_PROTECTED_TAG}" = true ] && [ "${ON_DEFAULT_BRANCH}" = true ]; then
-        buildah tag "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}" "${CI_REGISTRY_IMAGE}/builder:latest"
-        buildah tag "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}" "${CI_REGISTRY_IMAGE}:latest"
-        buildah push "${CI_REGISTRY_IMAGE}/builder:latest"
-        buildah push "${CI_REGISTRY_IMAGE}:latest"
+        buildah manifest create "${CI_REGISTRY_IMAGE}/builder:latest"
+        buildah manifest add --all "${CI_REGISTRY_IMAGE}/builder:latest" "docker://${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}"
+        for _ in 1 2 3 4 5; do
+          sleep 3
+          buildah manifest push --all --retry 0 "${CI_REGISTRY_IMAGE}/builder:latest" "docker://${CI_REGISTRY_IMAGE}/builder:latest" && break
+        done || exit 1
+
+        buildah manifest create "${CI_REGISTRY_IMAGE}:latest"
+        buildah manifest add --all "${CI_REGISTRY_IMAGE}:latest" "docker://${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}"
+        for _ in 1 2 3 4 5; do
+          sleep 3
+          buildah manifest push --all --retry 0 "${CI_REGISTRY_IMAGE}:latest" "docker://${CI_REGISTRY_IMAGE}:latest" && break
+        done || exit 1
         echo "Promoted stable protected default-branch tag ${CI_COMMIT_TAG} to latest"
       else
         echo "Not updating latest (stable=${IS_STABLE_TAG}, protected=${IS_PROTECTED_TAG}, on_default_branch=${ON_DEFAULT_BRANCH})"
@@ -184,11 +437,13 @@ promote-images:
 
 sbom:
   stage: sbom
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
   image: $BUILDAH_IMAGE
   needs:
-    - job: build-runtime
+    - job: manifest-runtime
       optional: true
-    - job: build-builder
+    - job: manifest-builder
       optional: true
     - job: promote-images
       optional: true
@@ -203,45 +458,33 @@ sbom:
   before_script:
     - curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin v1.42.3
   script:
-    - syft registry:"${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}" -o cyclonedx-json > sbom-runtime.cdx.json
-    - syft registry:"${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}" -o cyclonedx-json > sbom-builder.cdx.json
-    - syft registry:"${TILESERVER_IMAGE}" -o cyclonedx-json > sbom-tileserver.cdx.json
+    - |
+      for arch in amd64 arm64; do
+        syft registry:"${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}-${arch}" --platform "linux/${arch}" -o cyclonedx-json > "sbom-runtime-${arch}.cdx.json"
+        syft registry:"${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_SHORT_SHA}-${arch}" --platform "linux/${arch}" -o cyclonedx-json > "sbom-builder-${arch}.cdx.json"
+        syft registry:"${TILESERVER_IMAGE}" --platform "linux/${arch}" -o cyclonedx-json > "sbom-tileserver-${arch}.cdx.json"
+      done
   artifacts:
-    paths:
-      - sbom-runtime.cdx.json
-      - sbom-builder.cdx.json
-      - sbom-tileserver.cdx.json
     reports:
       cyclonedx:
-        - sbom-runtime.cdx.json
-        - sbom-builder.cdx.json
-        - sbom-tileserver.cdx.json
+        - sbom-runtime-amd64.cdx.json
+        - sbom-builder-amd64.cdx.json
+        - sbom-tileserver-amd64.cdx.json
+        - sbom-runtime-arm64.cdx.json
+        - sbom-builder-arm64.cdx.json
+        - sbom-tileserver-arm64.cdx.json
+    paths:
+      - sbom-runtime-amd64.cdx.json
+      - sbom-builder-amd64.cdx.json
+      - sbom-tileserver-amd64.cdx.json
+      - sbom-runtime-arm64.cdx.json
+      - sbom-builder-arm64.cdx.json
+      - sbom-tileserver-arm64.cdx.json
     expire_in: 90 days
-
-# ── Security Scanning (GitLab AppSec templates) ──────────────────────────────
-
-secret_detection:
-  needs: []
-
-kics-iac-sast:
-  needs: []
-
-semgrep-sast:
-  needs: []
-
-gemnasium-dependency_scanning:
-  needs: []
-
-container_scanning:
-  needs:
-    - job: build-runtime
-      optional: true
-  variables:
-    CS_IMAGE: "${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHORT_SHA}"
 
 # ── Release (tag-triggered only) ─────────────────────────────────────────────
 
-bundle-runtime:
+.bundle-runtime-native:
   stage: release
   image: $BUILDAH_IMAGE
   needs:
@@ -253,17 +496,37 @@ bundle-runtime:
   before_script:
     - dnf install -y jq
     - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
-    - buildah pull "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
+    - buildah pull --arch=${ARCH} "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
   script:
-    - scripts/bundle.sh runtime "$CI_COMMIT_TAG"
+    - scripts/bundle.sh runtime "$CI_COMMIT_TAG" "$ARCH"
     - |
-      f="worldview-${CI_COMMIT_TAG}.tar.gz"
-      curl --fail-with-body --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+      f="worldview-${CI_COMMIT_TAG}-${ARCH}.tar.gz"
+      curl --fail-with-body --no-progress-meter \
+        --connect-timeout 30 \
+        --max-time 1800 \
+        --retry 5 \
+        --retry-all-errors \
+        --retry-max-time 600 \
+        --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
         --upload-file "$f" \
         "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/worldview/${CI_COMMIT_TAG}/${f}"
       echo "Published ${f}"
 
-bundle-devkit:
+bundle-runtime-amd64:
+  extends: .bundle-runtime-native
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  variables:
+    ARCH: amd64
+
+bundle-runtime-arm64:
+  extends: .bundle-runtime-native
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_MEDIUM
+  variables:
+    ARCH: arm64
+
+.bundle-devkit-native:
   stage: release
   image: $BUILDAH_IMAGE
   needs:
@@ -275,21 +538,47 @@ bundle-devkit:
   before_script:
     - dnf install -y jq
     - buildah login -u "${CI_REGISTRY_USER}" -p "${CI_REGISTRY_PASSWORD}" "${CI_REGISTRY}"
-    - buildah pull "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
-    - buildah pull "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}"
+    - buildah pull --arch=${ARCH} "${CI_REGISTRY_IMAGE}:${CI_COMMIT_TAG}"
+    - buildah pull --arch=${ARCH} "${CI_REGISTRY_IMAGE}/builder:${CI_COMMIT_TAG}"
   script:
-    - scripts/bundle.sh devkit "$CI_COMMIT_TAG"
+    - scripts/bundle.sh devkit "$CI_COMMIT_TAG" "$ARCH"
     - |
-      f="worldview-${CI_COMMIT_TAG}-devkit.tar.gz"
-      curl --fail-with-body --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
+      f="worldview-${CI_COMMIT_TAG}-devkit-${ARCH}.tar.gz"
+      curl --fail-with-body --no-progress-meter \
+        --connect-timeout 30 \
+        --max-time 1800 \
+        --retry 5 \
+        --retry-all-errors \
+        --retry-max-time 600 \
+        --header "JOB-TOKEN: ${CI_JOB_TOKEN}" \
         --upload-file "$f" \
         "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/worldview/${CI_COMMIT_TAG}/${f}"
       echo "Published ${f}"
+
+bundle-devkit-amd64:
+  extends: .bundle-devkit-native
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  variables:
+    ARCH: amd64
+
+bundle-devkit-arm64:
+  extends: .bundle-devkit-native
+  tags:
+    - $RUNNER_TAG_LINUX_ARM64_MEDIUM
+  variables:
+    ARCH: arm64
 
 release:
   stage: release
-  image: ${CI_IMAGE_PREFIX}registry.gitlab.com/gitlab-org/release-cli:latest
-  needs: [bundle-runtime, bundle-devkit]
+  tags:
+    - $RUNNER_TAG_LINUX_AMD64_MEDIUM
+  image: $RELEASE_CLI_IMAGE
+  needs:
+    - bundle-runtime-amd64
+    - bundle-runtime-arm64
+    - bundle-devkit-amd64
+    - bundle-devkit-arm64
   rules:
     - if: $CI_COMMIT_TAG =~ /^v[0-9]/
   environment:
@@ -302,7 +591,11 @@ release:
     description: "Release $CI_COMMIT_TAG"
     assets:
       links:
-        - name: "worldview-${CI_COMMIT_TAG}.tar.gz"
-          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/worldview/${CI_COMMIT_TAG}/worldview-${CI_COMMIT_TAG}.tar.gz"
-        - name: "worldview-${CI_COMMIT_TAG}-devkit.tar.gz"
-          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/worldview/${CI_COMMIT_TAG}/worldview-${CI_COMMIT_TAG}-devkit.tar.gz"
+        - name: "worldview-${CI_COMMIT_TAG}-amd64.tar.gz"
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/worldview/${CI_COMMIT_TAG}/worldview-${CI_COMMIT_TAG}-amd64.tar.gz"
+        - name: "worldview-${CI_COMMIT_TAG}-arm64.tar.gz"
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/worldview/${CI_COMMIT_TAG}/worldview-${CI_COMMIT_TAG}-arm64.tar.gz"
+        - name: "worldview-${CI_COMMIT_TAG}-devkit-amd64.tar.gz"
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/worldview/${CI_COMMIT_TAG}/worldview-${CI_COMMIT_TAG}-devkit-amd64.tar.gz"
+        - name: "worldview-${CI_COMMIT_TAG}-devkit-arm64.tar.gz"
+          url: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/worldview/${CI_COMMIT_TAG}/worldview-${CI_COMMIT_TAG}-devkit-arm64.tar.gz"

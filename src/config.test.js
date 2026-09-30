@@ -15,7 +15,7 @@ describe('config defaults', () => {
   it('derives hostname-based defaults for HTTP origins', () => {
     const defaults = defaultAppConfig('demo-host', 'http:');
     expect(defaults.wsUrl).toBe('ws://demo-host:21400');
-    expect(defaults.tileUrlTemplate).toBe('http://demo-host:21501/v4/{z}/{x}/{y}.mvt');
+    expect(defaults.tileUrlTemplate).toBe('http://demo-host:21501/world/{z}/{x}/{y}.mvt');
     expect(defaults.glyphUrlTemplate).toBe('http://demo-host:21500/fonts/{fontstack}/{range}.pbf');
     expect(defaults.ownshipDisEntityId).toBe(1);
     expect(defaults.simCenterLat).toBeTypeOf('number');
@@ -25,7 +25,7 @@ describe('config defaults', () => {
   it('derives hostname-based defaults for HTTPS origins', () => {
     const defaults = defaultAppConfig('secure-host', 'https:');
     expect(defaults.wsUrl).toBe('wss://secure-host:21400');
-    expect(defaults.tileUrlTemplate).toBe('https://secure-host:21501/v4/{z}/{x}/{y}.mvt');
+    expect(defaults.tileUrlTemplate).toBe('https://secure-host:21501/world/{z}/{x}/{y}.mvt');
     expect(defaults.glyphUrlTemplate).toBe('https://secure-host:21500/fonts/{fontstack}/{range}.pbf');
     expect(defaults.ownshipDisEntityId).toBe(1);
     expect(defaults.simCenterLat).toBeTypeOf('number');
@@ -136,7 +136,7 @@ describe('config validation fallback', () => {
     });
 
     expect(config.wsUrl).toBe('ws://demo:21400');
-    expect(config.tileUrlTemplate).toBe('http://demo:21501/v4/{z}/{x}/{y}.mvt');
+    expect(config.tileUrlTemplate).toBe('http://demo:21501/world/{z}/{x}/{y}.mvt');
     expect(config.glyphUrlTemplate).toBe('http://demo:21500/fonts/{fontstack}/{range}.pbf');
   });
 
@@ -154,5 +154,52 @@ describe('config validation fallback', () => {
     expect(parseBoundedNumberWithFallback('99', 1, 0, 20, 'KEY')).toBe(1);
 
     expect(warnSpy).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe('optional map configuration', () => {
+  it('uses MapLibre World for unset or exactly empty settings', () => {
+    const config = resolveAppConfig({ hostname: 'demo', runtimeConfig: { WORLDVIEW_MAP_STYLE: '', WORLDVIEW_MAP_FILE: '' } });
+    expect(config.mapStyleFile).toBe('world.json');
+    expect(config.mapFile).toBe('/tiledata/world.pmtiles');
+    expect(config.tileMetadataUrl).toBe('http://demo:21501/world/metadata');
+    expect(config.mapErrors).toEqual([]);
+    expect(resolveAppConfig({ runtimeConfig: {} }).mapFile).toBe(config.mapFile);
+  });
+
+  it('preserves custom archive names and does not infer a file from the style', () => {
+    const config = resolveAppConfig({ hostname: 'demo', protocol: 'https:', runtimeConfig: {
+      WORLDVIEW_MAP_STYLE: 'v4.json', WORLDVIEW_MAP_FILE: '/tiledata/region.v4.pmtiles',
+    } });
+    expect(config.tileUrlTemplate).toBe('https://demo:21501/region.v4/{z}/{x}/{y}.mvt');
+    expect(config.tileMetadataUrl).toBe('https://demo:21501/region.v4/metadata');
+    expect(resolveAppConfig({ runtimeConfig: { WORLDVIEW_MAP_STYLE: 'v4.json' } }).mapFile)
+      .toBe('/tiledata/world.pmtiles');
+  });
+
+  it('keeps endpoint override precedence and skips local metadata for explicit tiles', () => {
+    const config = resolveAppConfig({ runtimeConfig: {
+      WORLDVIEW_TILE_URL_TEMPLATE: ' https://custom/tiles/{z}/{x}/{y}.mvt ',
+      WORLDVIEW_GLYPH_URL_TEMPLATE: ' https://custom/fonts/{fontstack}/{range}.pbf ',
+    } });
+    expect(config.tileUrlTemplate).toBe('https://custom/tiles/{z}/{x}/{y}.mvt');
+    expect(config.glyphUrlTemplate).toBe('https://custom/fonts/{fontstack}/{range}.pbf');
+    expect(config.tileMetadataUrl).toBeNull();
+    expect(resolveAppConfig({ runtimeConfig: { WORLDVIEW_TILE_URL_TEMPLATE: ' ' } }).tileMetadataUrl).not.toBeNull();
+  });
+
+  it.each([
+    ['WORLDVIEW_MAP_STYLE', '../world.json', 'invalid-map-style'],
+    ['WORLDVIEW_MAP_STYLE', ' world.json', 'invalid-map-style'],
+    ['WORLDVIEW_MAP_STYLE', 'world.json\n', 'invalid-map-style'],
+    ['WORLDVIEW_MAP_FILE', '/host/maps/v4.pmtiles', 'invalid-map-file'],
+    ['WORLDVIEW_MAP_FILE', '/tiledata/../v4.pmtiles', 'invalid-map-file'],
+    ['WORLDVIEW_MAP_FILE', '/tiledata/v4.pmtiles\u0001', 'invalid-map-file'],
+  ])('rejects malformed %s without invalidating the live feed', (key, value, error) => {
+    const config = resolveAppConfig({ runtimeConfig: { [key]: value, WORLDVIEW_WS_URL: 'ws://feed:21400', WORLDVIEW_OWNSHIP_DIS_ENTITY_ID: '42' } });
+    expect(config.mapErrors).toEqual([error]);
+    expect(config[key === 'WORLDVIEW_MAP_STYLE' ? 'mapStyleFile' : 'mapFile']).toBeNull();
+    expect(config.wsUrl).toBe('ws://feed:21400');
+    expect(config.ownshipDisEntityId).toBe(42);
   });
 });

@@ -1,4 +1,4 @@
-# Worldview — Default compose
+# Worldview
 #
 # Runs the published Worldview client image and Tileserver. Local source
 # builds use the compose.build.yaml overlay via `make compose-build-up`.
@@ -14,6 +14,8 @@ services:
       # Optional explicit endpoint overrides. Leave unset to let the browser
       # derive host/protocol defaults from the page origin.
       WORLDVIEW_WS_URL: ${WORLDVIEW_WS_URL:-}
+      WORLDVIEW_MAP_STYLE: ${WORLDVIEW_MAP_STYLE:-world.json}
+      WORLDVIEW_MAP_FILE: ${WORLDVIEW_MAP_FILE:-/tiledata/world.pmtiles}
       WORLDVIEW_TILE_URL_TEMPLATE: ${WORLDVIEW_TILE_URL_TEMPLATE:-}
       WORLDVIEW_GLYPH_URL_TEMPLATE: ${WORLDVIEW_GLYPH_URL_TEMPLATE:-}
       WORLDVIEW_OWNSHIP_DIS_ENTITY_ID: ${WORLDVIEW_OWNSHIP_DIS_ENTITY_ID:-1}
@@ -35,10 +37,11 @@ services:
     ports:
       - "${WORLDVIEW_TILESERVER_PORT:-21501}:8080"
     volumes:
-      - ./tiledata:/data:ro,Z
-    command: serve /data --cors=*
+      - ./tiledata:/tiledata:ro,Z
+    command: serve /tiledata --cors=*
+    # Archive availability is diagnostic only; the client has no tileserver dependency.
     healthcheck:
-      test: ["CMD", "/go-pmtiles", "show", "/data/v4.pmtiles"]
+      test: ["CMD", "/go-pmtiles", "show", "${WORLDVIEW_MAP_FILE:-/tiledata/world.pmtiles}"]
       interval: 30s
       timeout: 5s
       retries: 3

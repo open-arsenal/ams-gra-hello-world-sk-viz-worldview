@@ -1,7 +1,7 @@
 # Architecture
 
 Worldview is a CesiumJS-based 3D situational awareness viewer that renders DIS
-(Distributed Interactive Simulation) entity tracks on an offline vector map.
+(Distributed Interactive Simulation) entity tracks over a persistent grid and an optional offline vector map.
 
 ## Components
 
@@ -19,8 +19,17 @@ flowchart TD
   specific UCI subsystem metric rows, UCI operator alert popups, and UCI RF signal report
   log entries.
 
-- **Tileserver**: `go-pmtiles` (upstream image) serving OpenStreetMap Protomaps
-  v4 vector tiles over HTTP with CORS enabled. Configured in `compose.yaml`.
+- **Tileserver**: Optional `go-pmtiles` service serving local map archives
+  over HTTP with CORS enabled. Host `./tiledata` mounts at `/tiledata`. The default
+  is MapLibre's `world.pmtiles` archive (about 4 MB). Protomaps
+  `v4.pmtiles` is also supported.
+  Its health check reads the selected archive. The client can start if it fails.
+- **Map loading**: `src/map-style.js` loads the selected style, checks local map
+  metadata and sets the configured tile and font URLs. `src/map.js` starts the
+  map renderer with a timeout and handles map-layer removal and request
+  cancellation. `src/main.js` starts the live feed without waiting for the map.
+  The Cesium `baseLayer` API supplies the grid; no external map or terrain service
+  is required.
 
 ## Data flow
 
@@ -38,8 +47,14 @@ flowchart TD
 4. Between CZML packets, each entity's position is extrapolated at render
    framerate using the DIS DR algorithm (e.g. FPW, RVW; world frame). Body-frame models (DRM 6-9) are currently unsupported and fall back to static rendering.
 5. Convergence smoothing blends the visual position toward the new DR path to eliminate jumps on packet arrival.
-6. Vector tiles from the tileserver are rendered as a Mapbox GL style overlay
-   on the Cesium globe.
+6. Worldview loads a JSON style from its own web server. For local maps, it checks
+   that the tile server lists the layers the style needs, then adds the map above
+   the grid. Setting `WORLDVIEW_TILE_URL_TEMPLATE` skips the layer check.
+7. A reported map failure removes only the map layer and destroys its provider.
+   The grid, entities, camera and live feed remain active. Map errors appear in
+   a compact corner message. While the map is active, that corner shows its
+   attribution link, with map limitations in the link's tooltip. Correct the
+   settings or data and reload the page to try again.
 
 ## Runtime configuration
 
@@ -54,8 +69,8 @@ origin.
 
 ## Entity lifecycle
 
-Worldview does not own entity timeout/deletion — that responsibility belongs to
-Graupel. Worldview applies stale UI styling (grayed point, label, trail, dome)
+Graupel handles entity timeout and deletion. Worldview applies stale UI styling
+(grayed point, label, trail, dome)
 after 5 seconds without an update. Entities are removed when Graupel sends a
 delete packet, or after 30 seconds without an update as a client-side safety net
 for disconnection scenarios.

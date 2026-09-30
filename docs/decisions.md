@@ -27,9 +27,8 @@ Body-frame DR variants (DRM 6–9) require complex matrix integration (IEEE 1278
 
 ## Runtime configuration over build-time
 
-All operational endpoints, identity, and center coordinates are configured at
-container startup via `WORLDVIEW_*` environment variables, not baked in at build
-time. There is no `VITE_*` build-time configuration path.
+Defaults for operational endpoints, identity, and center coordinates can be
+overridden at container startup via `WORLDVIEW_*` environment variables.
 
 **Rationale:** Allows the same container image to be deployed to different
 environments without rebuilding.
@@ -94,8 +93,15 @@ of rejecting the full WebSocket message.
 **Rationale:** Bounded client-side rendering prevents unbounded DOM growth while
 preserving operator-visible information from best-effort live UCI streams.
 
-## Offline map storage requirements
+## Optional maps
 
-Worldview points to a single full-planet `v4.pmtiles` dataset (approximately 135 GB) for its offline map tile dependency in the getting started documentation.
+Maps are optional. The viewer and live feed work without map data.
 
-**Rationale:** The project relies on a standalone full-planet map dataset to ensure offline functionality and consistent rendering regardless of the network environment. Pointing to the full planetary dataset avoids maintaining custom regional extracts, even at the cost of a massive initial download.
+## Separate map styles and tile data
+
+Style JSON files are bundled with Worldview and define map appearance; tile data
+is supplied separately. Styles and tiles are selected independently, but their
+source layers must match. Changing the style does not select or download tile
+data.
+
+See [Configuration](configuration.md#optional-map-selection) for map settings.

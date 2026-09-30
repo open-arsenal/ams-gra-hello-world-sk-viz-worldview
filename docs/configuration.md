@@ -34,7 +34,9 @@ These keys are emitted to `window.__WORLDVIEW_CONFIG__` when set.
 | Variable | Type | Default if unset in runtime config | Constraints | Example |
 |---|---|---|---|---|
 | `WORLDVIEW_WS_URL` | URL string | `<ws/wss>://<page-host>:21400` | Must be a valid WebSocket URL | `ws://localhost:21400` |
-| `WORLDVIEW_TILE_URL_TEMPLATE` | URL template string | `<http/https>://<page-host>:21501/v4/{z}/{x}/{y}.mvt` | Must include `{z}`, `{x}`, `{y}` placeholders | `http://localhost:21501/v4/{z}/{x}/{y}.mvt` |
+| `WORLDVIEW_MAP_STYLE` | filename | `world.json` | Style file ending in `.json`; up to 64 characters including the extension | `v4.json` |
+| `WORLDVIEW_MAP_FILE` | container path | `/tiledata/world.pmtiles` | File directly under `/tiledata/`, ending in `.pmtiles`; filename up to 128 characters including the extension | `/tiledata/region-v4.pmtiles` |
+| `WORLDVIEW_TILE_URL_TEMPLATE` | URL template string | `<http/https>://<page-host>:21501/<archive-name>/{z}/{x}/{y}.mvt` | Include `{z}`, `{x}`, `{y}` placeholders. If set, use this URL instead of the default tile URL. | `https://tiles.example/region/{z}/{x}/{y}.mvt` |
 | `WORLDVIEW_GLYPH_URL_TEMPLATE` | URL template string | `<http/https>://<page-host>:21500/fonts/{fontstack}/{range}.pbf` | Must include `{fontstack}` and `{range}` placeholders | `http://localhost:21500/fonts/{fontstack}/{range}.pbf` |
 | `WORLDVIEW_OWNSHIP_DIS_ENTITY_ID` | integer | `1` | Integer | `1` |
 | `WORLDVIEW_SIM_CENTER_LAT` | number | `36.0143` | `-90 <= value <= 90` | `36.0143` |
@@ -42,6 +44,56 @@ These keys are emitted to `window.__WORLDVIEW_CONFIG__` when set.
 | `WORLDVIEW_NAMESPACE_UUID` | string | `507e1ce1-1111-4444-8888-507e1ce11111` | Must be a valid UUID | `507e1ce1-1111-4444-8888-507e1ce11111` |
 | `WORLDVIEW_PLATFORM_SYSTEM_NAME` | string | `supercell` (via compose default) | If explicitly unset or empty, the platform status badge is hidden. | `supercell` |
 | `WORLDVIEW_MISSION_NAME` | string | `mission` (via compose default) | If explicitly unset or empty, filtering is disabled. | `mission` |
+
+### Optional map selection
+
+By default, Worldview uses the included `world.json` style and looks for map data
+in `./tiledata/world.pmtiles`. See the
+[installation instructions](../README.md#installation) to obtain the data.
+
+To use a different map, choose its style and data file separately. For example,
+with v4-compatible data saved as `./tiledata/my-region.pmtiles`:
+
+```env
+WORLDVIEW_MAP_STYLE=v4.json
+WORLDVIEW_MAP_FILE=/tiledata/my-region.pmtiles
+```
+
+- `WORLDVIEW_MAP_STYLE` names a style file included in Worldview. The supplied
+  styles are `world.json` and `v4.json`, served from `/map-styles/`.
+- `WORLDVIEW_MAP_FILE` is the data file's path **inside the tile-server container**.
+  Compose makes the host's `./tiledata` directory available there as `/tiledata`.
+  Do not enter a host path such as `/home/me/maps/my-region.pmtiles`.
+
+Changing the style does not select, download or rename the data file.
+
+Before loading a local map, Worldview checks that the data is available and
+contains the layers the style needs. In the example above, it reads
+`/my-region/metadata` from the tile server, then requests tiles at
+`/my-region/{z}/{x}/{y}.mvt`. The server address defaults to the page's hostname
+on port `21501`, using the same HTTP or HTTPS scheme as the page.
+
+#### Using another tile server
+
+Set `WORLDVIEW_TILE_URL_TEMPLATE` to use another tile server. Choose a style that
+matches its map data; Worldview does not check that match.
+
+For client-only startup, set this URL and run
+`podman-compose up -d cesiumjs-client`. If you change the tile server's host port
+or put it behind a reverse proxy, set the URL to the address the browser can reach.
+
+#### Filename limits
+
+Style and data filenames may contain letters (`A-Z`, `a-z`), digits, dots,
+underscores and hyphens. Use the lowercase `.json` or `.pmtiles` extension and the
+length limits in the table above. Subdirectories and spaces are not accepted.
+These limits apply to both map settings even when using another tile server.
+
+Leaving either setting unset or empty uses its default. An invalid setting
+prevents the map from loading, but does not stop the live simulation display.
+The map footer and browser console report the problem. Correct the settings or
+data, recreate affected containers and reload the page; Worldview does not retry
+automatically. See [troubleshooting](troubleshooting.md).
 
 ### Protocol-aware defaults
 
@@ -69,7 +121,7 @@ by browser code directly.
 ## Local development
 
 ```bash
-cp .env.example .env
+cp env.example .env
 ```
 
 Compose reads `.env` automatically. Adjust values in `.env` as needed.

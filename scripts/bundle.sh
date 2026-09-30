@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
 # scripts/bundle.sh — Produce a release artifact tar for worldview.
 #
-# Usage: scripts/bundle.sh <variant> <tag>
+# Usage: scripts/bundle.sh <variant> <tag> <arch>
 #   variant: "runtime" or "devkit"
 #   tag:     release tag, e.g. "v2026.03.27"
+#   arch:    architecture string, e.g. "amd64" or "arm64"
 #
-# Outputs: ./worldview-<tag>.tar.gz or ./worldview-<tag>-devkit.tar.gz
+# Outputs: ./worldview-<tag>-<arch>.tar.gz or ./worldview-<tag>-devkit-<arch>.tar.gz
 # Exit 0 on success, non-zero on failure.
 
 set -euo pipefail
 
 PROJECT="worldview"
-VARIANT="${1:?Usage: bundle.sh <runtime|devkit> <tag>}"
-TAG="${2:?Usage: bundle.sh <runtime|devkit> <tag>}"
+VARIANT="${1:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
+TAG="${2:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
+ARCH="${3:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
 COMMIT="${CI_COMMIT_SHA:-$(git rev-parse HEAD)}"
-SHORT_SHA="${CI_COMMIT_SHORT_SHA:-$(git rev-parse --short HEAD)}"
 PIPELINE_URL="${CI_PIPELINE_URL:-local}"
 REGISTRY="${CI_REGISTRY_IMAGE:-registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/viz/worldview}"
+RUNTIME_IMAGE_REF="${REGISTRY}:${TAG}"
+BUILDER_IMAGE_REF="${REGISTRY}/builder:${TAG}"
 TILESERVER_IMAGE="${TILESERVER_IMAGE:-docker.io/protomaps/go-pmtiles:v1.30.1}"
 CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
@@ -26,14 +29,14 @@ if [[ "$VARIANT" != "runtime" && "$VARIANT" != "devkit" ]]; then
 fi
 
 if [[ "$VARIANT" == "devkit" ]]; then
-  BUNDLE_DIR="${PROJECT}-${TAG}-devkit"
+  BUNDLE_DIR="${PROJECT}-${TAG}-devkit-${ARCH}"
   OUTPUT="${BUNDLE_DIR}.tar.gz"
 else
-  BUNDLE_DIR="${PROJECT}-${TAG}"
+  BUNDLE_DIR="${PROJECT}-${TAG}-${ARCH}"
   OUTPUT="${BUNDLE_DIR}.tar.gz"
 fi
 
-echo "=== Bundling ${PROJECT} ${TAG} (${VARIANT}) ==="
+echo "=== Bundling ${PROJECT} ${TAG} (${VARIANT} / ${ARCH}) ==="
 
 require_file() {
   local path="$1"
@@ -44,33 +47,42 @@ require_file() {
 }
 
 set_compose_image() {
-  local compose_file="$1"
-  local image_base="$2"
-  local tag="$3"
-  sed -i "s|image: ${image_base}:latest|image: ${image_base}:${tag}|g" "$compose_file"
+  local path="$1"
+  local image_name="$2"
+  local image_ref="$3"
+  sed -i -E 's|^( *image: ).*/'"${image_name}"':.*$|\1'"${image_ref}"'|' "$path"
 }
+
+# Require matching architecture evidence before saving images or replacing output.
+require_file "sbom-runtime-${ARCH}.cdx.json"
+require_file "sbom-tileserver-${ARCH}.cdx.json"
+if [[ "$VARIANT" == "devkit" ]]; then
+  require_file "sbom-builder-${ARCH}.cdx.json"
+fi
 
 # Clean
 rm -rf "$BUNDLE_DIR" "$OUTPUT"
 mkdir -p "${BUNDLE_DIR}/images"
 
 # ── Save container images ─────────────────────────────────────────────────────
-echo "Saving runtime images..."
-buildah push "${REGISTRY}:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-${TAG}.tar:${REGISTRY}:${TAG}"
+echo "Saving runtime image..."
+buildah pull --arch="${ARCH}" "${RUNTIME_IMAGE_REF}"
+buildah push "${RUNTIME_IMAGE_REF}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-${TAG}-${ARCH}.tar:${RUNTIME_IMAGE_REF}"
 
 # Save the tileserver image for offline deployment
 echo "Saving tileserver image..."
-buildah pull "${TILESERVER_IMAGE}"
-buildah push "${TILESERVER_IMAGE}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-tileserver-${TAG}.tar:${TILESERVER_IMAGE}"
+buildah pull --arch="${ARCH}" "${TILESERVER_IMAGE}"
+buildah push "${TILESERVER_IMAGE}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-tileserver-${TAG}-${ARCH}.tar:${TILESERVER_IMAGE}"
 
 if [[ "$VARIANT" == "devkit" ]]; then
-  echo "Saving builder images..."
-  buildah push "${REGISTRY}/builder:${TAG}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-builder-${TAG}.tar:${REGISTRY}/builder:${TAG}"
+  echo "Saving builder image..."
+  buildah pull --arch="${ARCH}" "${BUILDER_IMAGE_REF}"
+  buildah push "${BUILDER_IMAGE_REF}" "docker-archive:${BUNDLE_DIR}/images/${PROJECT}-builder-${TAG}-${ARCH}.tar:${BUILDER_IMAGE_REF}"
 fi
 
 # ── Copy compose, config ──────────────────────────────────────────────────────
 cp compose.yaml "${BUNDLE_DIR}/compose.yaml"
-set_compose_image "${BUNDLE_DIR}/compose.yaml" "${REGISTRY}" "${TAG}"
+set_compose_image "${BUNDLE_DIR}/compose.yaml" "${PROJECT}" "${RUNTIME_IMAGE_REF}"
 cp env.example "${BUNDLE_DIR}/env.example"
 
 # ── Assemble LICENSE/LICENSES/ and sboms/ directories ─────────────────────────
@@ -83,6 +95,8 @@ require_file LICENSES/go-pmtiles/LICENSE
 require_file LICENSES/go-pmtiles/README.md
 require_file LICENSES/openmaptiles-fonts/LICENSE
 require_file LICENSES/openmaptiles-fonts/README.md
+require_file LICENSES/maplibre-demotiles/LICENSE
+require_file LICENSES/maplibre-demotiles/README.md
 require_file THIRD_PARTY_LICENSES.html
 
 # Project license at top-level
@@ -92,20 +106,17 @@ cp INTENT.md "${BUNDLE_DIR}/INTENT.md"
 # Non-package-manager dependency licenses
 cp -r LICENSES/go-pmtiles "${BUNDLE_DIR}/LICENSES/go-pmtiles"
 cp -r LICENSES/openmaptiles-fonts "${BUNDLE_DIR}/LICENSES/openmaptiles-fonts"
+cp -r LICENSES/maplibre-demotiles "${BUNDLE_DIR}/LICENSES/maplibre-demotiles"
 
 # Auto-generated third-party license report under LICENSES/
 cp THIRD_PARTY_LICENSES.html "${BUNDLE_DIR}/LICENSES/THIRD_PARTY_LICENSES.html"
 
-# CycloneDX SBOMs (generated by CI sbom stage)
-require_file sbom-runtime.cdx.json
-cp sbom-runtime.cdx.json "${BUNDLE_DIR}/sboms/${PROJECT}-${TAG}-runtime.cdx.json"
-
-require_file sbom-tileserver.cdx.json
-cp sbom-tileserver.cdx.json "${BUNDLE_DIR}/sboms/${PROJECT}-${TAG}-tileserver.cdx.json"
+# Select matching CycloneDX SBOMs while preserving their names inside the bundle.
+cp "sbom-runtime-${ARCH}.cdx.json" "${BUNDLE_DIR}/sboms/${PROJECT}-${TAG}-runtime.cdx.json"
+cp "sbom-tileserver-${ARCH}.cdx.json" "${BUNDLE_DIR}/sboms/${PROJECT}-${TAG}-tileserver.cdx.json"
 
 if [[ "$VARIANT" == "devkit" ]]; then
-  require_file sbom-builder.cdx.json
-  cp sbom-builder.cdx.json "${BUNDLE_DIR}/sboms/${PROJECT}-${TAG}-builder.cdx.json"
+  cp "sbom-builder-${ARCH}.cdx.json" "${BUNDLE_DIR}/sboms/${PROJECT}-${TAG}-builder.cdx.json"
 fi
 
 # ── Devkit extras ─────────────────────────────────────────────────────────────
@@ -116,10 +127,10 @@ if [[ "$VARIANT" == "devkit" ]]; then
     | gzip -n > "${BUNDLE_DIR}/source/${PROJECT}-${TAG}-src.tar.gz"
 
   cp compose.dev.yaml "${BUNDLE_DIR}/compose.dev.yaml"
-  set_compose_image "${BUNDLE_DIR}/compose.dev.yaml" "${REGISTRY}/builder" "${TAG}"
-  
+  set_compose_image "${BUNDLE_DIR}/compose.dev.yaml" "${PROJECT}/builder" "${BUILDER_IMAGE_REF}"
+
   cp compose.build.yaml "${BUNDLE_DIR}/compose.build.yaml"
-  set_compose_image "${BUNDLE_DIR}/compose.build.yaml" "${REGISTRY}" "${TAG}"
+  set_compose_image "${BUNDLE_DIR}/compose.build.yaml" "${PROJECT}" "${RUNTIME_IMAGE_REF}"
 
   if [[ -d "docs/api" ]]; then
     echo "Bundling generated API documentation..."
@@ -134,6 +145,7 @@ fi
 jq -n \
   --arg project "$PROJECT" \
   --arg tag "$TAG" \
+  --arg arch "$ARCH" \
   --arg commit "$COMMIT" \
   --arg pipeline_url "$PIPELINE_URL" \
   --arg created_at "$CREATED_AT" \
@@ -144,6 +156,7 @@ jq -n \
   '{
     project: $project,
     tag: $tag,
+    arch: $arch,
     commit: $commit,
     pipeline_url: $pipeline_url,
     created_at: $created_at,
@@ -156,19 +169,19 @@ jq -n \
             name: $project,
             tag: $tag,
             registry: $registry,
-            file: "images/\($project)-\($tag).tar"
+            file: "images/\($project)-\($tag)-\($arch).tar"
           },
           {
             name: "\($project)-tileserver",
             tag: "v1.30.1",
             registry: "docker.io/protomaps/go-pmtiles",
-            file: "images/\($project)-tileserver-\($tag).tar"
+            file: "images/\($project)-tileserver-\($tag)-\($arch).tar"
           },
           {
             name: "\($project)-builder",
             tag: $tag,
             registry: "\($registry)/builder",
-            file: "images/\($project)-builder-\($tag).tar"
+            file: "images/\($project)-builder-\($tag)-\($arch).tar"
           }
         ]
       else
@@ -177,13 +190,13 @@ jq -n \
             name: $project,
             tag: $tag,
             registry: $registry,
-            file: "images/\($project)-\($tag).tar"
+            file: "images/\($project)-\($tag)-\($arch).tar"
           },
           {
             name: "\($project)-tileserver",
             tag: "v1.30.1",
             registry: "docker.io/protomaps/go-pmtiles",
-            file: "images/\($project)-tileserver-\($tag).tar"
+            file: "images/\($project)-tileserver-\($tag)-\($arch).tar"
           }
         ]
       end

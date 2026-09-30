@@ -41,8 +41,6 @@ podman-compose up -d
 make compose-build-up
 ```
 
-Before starting the stack, place `v4.pmtiles` at `tiledata/v4.pmtiles`.
-
 ## Merge request requirements
 
 Before opening an MR, ensure:
@@ -74,17 +72,6 @@ To reduce duplicate pipelines, branch pipelines are skipped when an MR is open (
 - Use inline fixtures, not external files
 - One logical concept per test with a descriptive name
 - Do not grep source code, logs, or output as assertions
-
-## Project structure
-
-| Path | Purpose |
-|---|---|
-| `src/` | Vite-built CesiumJS frontend source and tests |
-| `public/` | Static frontend assets |
-| `tiledata/` | PMTiles data directory (gitignored, user-supplied) |
-| `scripts/` | `bundle.sh` (release packaging) |
-| `LICENSES/` | Third-party license files for non-npm dependencies |
-| `docs/` | Architecture, configuration, contracts, decisions |
 
 ## Release process
 

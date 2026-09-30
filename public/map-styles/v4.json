@@ -1,0 +1,94 @@
+{
+  "version": 8,
+  "name": "Protomaps v4",
+  "glyphs": "",
+  "metadata": {
+    "worldview": {
+      "attribution": {
+        "text": "© OpenStreetMap contributors",
+        "url": "https://www.openstreetmap.org/copyright"
+      }
+    }
+  },
+  "sources": {
+    "map": {
+      "type": "vector",
+      "minzoom": 0,
+      "maxzoom": 14
+    }
+  },
+  "layers": [
+    { "id": "earth", "type": "fill", "source": "map", "source-layer": "earth", "paint": { "fill-color": "#0b1220" } },
+    { "id": "water", "type": "fill", "source": "map", "source-layer": "water", "paint": { "fill-color": "#05080f" } },
+    {
+      "id": "landcover",
+      "type": "fill",
+      "source": "map",
+      "source-layer": "landcover",
+      "paint": {
+        "fill-color": [
+          "match", ["get", "kind"],
+          "forest", "#0f2a1f",
+          "wood", "#123022",
+          "grass", "#1a2f22",
+          "scrub", "#22331f",
+          "wetland", "#132833",
+          "glacier", "#1b2738",
+          "ice", "#1b2738",
+          "#152235"
+        ],
+        "fill-opacity": 0.32
+      }
+    },
+    { "id": "landuse", "type": "fill", "source": "map", "source-layer": "landuse", "paint": { "fill-color": "#111b2f", "fill-opacity": 0.55 } },
+    { "id": "boundaries", "type": "line", "source": "map", "source-layer": "boundaries", "paint": { "line-color": "#335d86", "line-dasharray": [2, 2] } },
+    { "id": "buildings", "type": "fill", "source": "map", "source-layer": "buildings", "paint": { "fill-color": "#1a2b45", "fill-opacity": 0.78 } },
+    {
+      "id": "roads",
+      "type": "line",
+      "source": "map",
+      "source-layer": "roads",
+      "filter": [
+        "any",
+        ["==", "kind", "highway"],
+        ["==", "kind", "major_road"],
+        ["==", "kind", "minor_road"]
+      ],
+      "paint": { "line-color": "#f0ad4e", "line-width": 1.0, "line-opacity": 0.40 }
+    },
+    {
+      "id": "places-city-major",
+      "type": "symbol",
+      "source": "map",
+      "source-layer": "places",
+      "filter": ["all", ["==", "kind", "locality"], ["<=", "min_zoom", 4]],
+      "minzoom": 3,
+      "layout": {
+        "text-field": "{name}",
+        "text-font": ["Open Sans Regular"]
+      },
+      "paint": {
+        "text-color": "#dcecff",
+        "text-halo-color": "#000000",
+        "text-halo-width": 1.25
+      }
+    },
+    {
+      "id": "places-city-minor",
+      "type": "symbol",
+      "source": "map",
+      "source-layer": "places",
+      "filter": ["all", ["==", "kind", "locality"], [">", "min_zoom", 4], ["<=", "min_zoom", 7]],
+      "minzoom": 7,
+      "layout": {
+        "text-field": "{name}",
+        "text-font": ["Open Sans Regular"]
+      },
+      "paint": {
+        "text-color": "#c2ddff",
+        "text-halo-color": "#000000",
+        "text-halo-width": 1.25
+      }
+    }
+  ]
+}

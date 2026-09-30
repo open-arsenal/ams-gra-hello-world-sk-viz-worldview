@@ -18,6 +18,7 @@ import {
 } from './formatting.js';
 import { isDomeEligible, isTrackStale, isTrackReapable, trackStatusLabel } from './lifecycle.js';
 import { resolveAppConfig } from './config.js';
+import { startOptionalMap } from './map.js';
 import {
     SOCKET_RECONNECT_DELAY_MS,
     canConnectSocket,
@@ -76,13 +77,13 @@ const viewer = new Cesium.Viewer('cesiumContainer', {
     selectionIndicator: false,
     navigationHelpButton: false,
     // Provide a basic offline provider from the start so Cesium doesn't attempt to load Bing Maps or Ion
-    imageryProvider: new Cesium.GridImageryProvider({
+    baseLayer: new Cesium.ImageryLayer(new Cesium.GridImageryProvider({
         color: Cesium.Color.fromCssColorString('#1f3a5e'),
         glowColor: Cesium.Color.fromCssColorString('#3b6ea5'),
         backgroundColor: Cesium.Color.fromCssColorString('#02060c'),
         cellAlpha: 0.1,
         lineThickness: 1.5
-    }),
+    })),
     terrainProvider: new Cesium.EllipsoidTerrainProvider()
 });
 
@@ -126,104 +127,13 @@ function isOwnshipCzmlId(czmlId) {
     return entityIdFromCzml(czmlId) === OWNSHIP_ENTITY_ID;
 }
 
-// Define the full Mapbox GL JS style object for the Protomaps layers
-// The mvt-imagery-provider uses mapbox-gl style spec internally and expects standard properties
-const protomapsStyle = {
-    version: 8,
-    glyphs: appConfig.glyphUrlTemplate,
-    sources: {
-        protomaps: {
-            type: 'vector',
-            tiles: [appConfig.tileUrlTemplate],
-            maxzoom: 15
-        }
-    },
-    layers: [
-        { id: 'earth', type: 'fill', source: 'protomaps', 'source-layer': 'earth', paint: { 'fill-color': '#0b1220' } },
-        { id: 'water', type: 'fill', source: 'protomaps', 'source-layer': 'water', paint: { 'fill-color': '#05080f' } },
-        {
-            id: 'landcover',
-            type: 'fill',
-            source: 'protomaps',
-            'source-layer': 'landcover',
-            paint: {
-                'fill-color': [
-                    'match', ['get', 'kind'],
-                    'forest', '#0f2a1f',
-                    'wood', '#123022',
-                    'grass', '#1a2f22',
-                    'scrub', '#22331f',
-                    'wetland', '#132833',
-                    'glacier', '#1b2738',
-                    'ice', '#1b2738',
-                    '#152235'
-                ],
-                'fill-opacity': 0.32
-            }
-        },
-        { id: 'landuse', type: 'fill', source: 'protomaps', 'source-layer': 'landuse', paint: { 'fill-color': '#111b2f', 'fill-opacity': 0.55 } },
-        { id: 'boundaries', type: 'line', source: 'protomaps', 'source-layer': 'boundaries', paint: { 'line-color': '#335d86', 'line-dasharray': [2, 2] } },
-        { id: 'buildings', type: 'fill', source: 'protomaps', 'source-layer': 'buildings', paint: { 'fill-color': '#1a2b45', 'fill-opacity': 0.78 } },
-        {
-            id: 'roads',
-            type: 'line',
-            source: 'protomaps',
-            'source-layer': 'roads',
-            filter: [
-                'any',
-                ['==', 'kind', 'highway'],
-                ['==', 'kind', 'major_road'],
-                ['==', 'kind', 'minor_road']
-            ],
-            paint: { 'line-color': '#f0ad4e', 'line-width': 1.0, 'line-opacity': 0.40 }
-        },
-        {
-            id: 'places-city-major',
-            type: 'symbol',
-            source: 'protomaps',
-            'source-layer': 'places',
-            // Major cities: visible when zoomed out, grow as you zoom in
-            filter: ["all", ["==", "kind", "locality"], ["<=", "min_zoom", 4]],
-            minzoom: 3,
-            layout: {
-                'text-field': '{name}',
-                'text-font': ['Open Sans Regular']
-            },
-            paint: {
-                'text-color': '#dcecff',
-                'text-halo-color': '#000000',
-                'text-halo-width': 1.25
-            }
-        },
-        {
-            id: 'places-city-minor',
-            type: 'symbol',
-            source: 'protomaps',
-            'source-layer': 'places',
-            // Minor cities: only appear when zoomed in closer
-            filter: ["all", ["==", "kind", "locality"], [">", "min_zoom", 4], ["<=", "min_zoom", 7]],
-            minzoom: 7,
-            layout: {
-                'text-field': '{name}',
-                'text-font': ['Open Sans Regular']
-            },
-            paint: {
-                'text-color': '#c2ddff',
-                'text-halo-color': '#000000',
-                'text-halo-width': 1.25
-            }
-        }
-    ]
-};
-
-// Create the MVT imagery provider pointing to go-pmtiles
-MVTImageryProvider.fromUrl(protomapsStyle, {
-    // Balance detail and stability in oblique views.
-    maximumLevel: 14
-}).then(vectorProvider => {
-    // Add the vector provider to paint on top of the grid
-    viewer.imageryLayers.addImageryProvider(vectorProvider);
-}).catch(err => console.error("Failed to load MVT Imagery Provider:", err));
+// Optional map work never gates camera/entity setup or the live WebSocket.
+const optionalMap = startOptionalMap(viewer, appConfig, {
+    createProvider: (style, options) => MVTImageryProvider.fromUrl(style, options),
+    status: document.getElementById('map-status'),
+    attribution: document.getElementById('map-attribution'),
+});
+window.addEventListener('beforeunload', optionalMap.destroy, { once: true });
 
 // ── Connection status badge ──────────────────────────────────────────────────
 // Displayed states: CONNECTED / DISCONNECTED / STALE

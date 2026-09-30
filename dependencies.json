@@ -14,5 +14,13 @@
     "source": "https://github.com/openmaptiles/fonts",
     "modified": false,
     "modifications": ""
+  },
+  {
+    "name": "maplibre-demotiles",
+    "version": "601ae60796ceceda2cbd2ed3d2ea92d17a84be4b",
+    "license": "BSD-3-Clause",
+    "source": "https://github.com/maplibre/demotiles/blob/601ae60796ceceda2cbd2ed3d2ea92d17a84be4b/pmtiles/vector/style.json",
+    "modified": true,
+    "modifications": "World style adapted to runtime-bound HTTP tiles and bundled glyphs; source renamed to map, archive zooms and footer metadata added. Ocean background represented as an embedded fill polygon. PMTiles archive not redistributed."
   }
 ]

@@ -3,6 +3,8 @@ import { v5 as uuidv5 } from 'uuid';
 /** Runtime configuration keys exposed on `window.__WORLDVIEW_CONFIG__`. */
 const RUNTIME_KEYS = {
   wsUrl: 'WORLDVIEW_WS_URL',
+  mapStyleFile: 'WORLDVIEW_MAP_STYLE',
+  mapFile: 'WORLDVIEW_MAP_FILE',
   tileUrlTemplate: 'WORLDVIEW_TILE_URL_TEMPLATE',
   glyphUrlTemplate: 'WORLDVIEW_GLYPH_URL_TEMPLATE',
   ownshipDisEntityId: 'WORLDVIEW_OWNSHIP_DIS_ENTITY_ID',
@@ -22,7 +24,9 @@ export function defaultAppConfig(hostname, protocol = 'http:') {
 
   return {
     wsUrl: `${wsScheme}://${safeHost}:21400`,
-    tileUrlTemplate: `${httpScheme}://${safeHost}:21501/v4/{z}/{x}/{y}.mvt`,
+    mapStyleFile: 'world.json',
+    mapFile: '/tiledata/world.pmtiles',
+    tileUrlTemplate: `${httpScheme}://${safeHost}:21501/world/{z}/{x}/{y}.mvt`,
     glyphUrlTemplate: `${httpScheme}://${safeHost}:21500/fonts/{fontstack}/{range}.pbf`,
     ownshipDisEntityId: 1,
     simCenterLat: 36.0143,
@@ -48,6 +52,13 @@ export function pickStringValue(runtimeConfig, runtimeKey) {
   return null;
 }
 
+/** New map settings are exact filenames, not trimmed endpoint overrides. */
+function mapSetting(value, fallback, pattern, maxLength) {
+  if (value === undefined || value === '') return fallback;
+  return typeof value === 'string' && value.length <= maxLength
+    && value.trim() === value && pattern.test(value) ? value : null;
+}
+
 /** Resolve runtime config with validation and built-in fallbacks. */
 export function resolveAppConfig(options = {}) {
   const runtimeConfig = options.runtimeConfig ?? readRuntimeConfig();
@@ -60,10 +71,20 @@ export function resolveAppConfig(options = {}) {
     RUNTIME_KEYS.wsUrl,
   ) ?? defaults.wsUrl;
 
-  const tileUrlTemplate = pickStringValue(
-    runtimeConfig,
-    RUNTIME_KEYS.tileUrlTemplate,
-  ) ?? defaults.tileUrlTemplate;
+  const mapStyleFile = mapSetting(runtimeConfig[RUNTIME_KEYS.mapStyleFile], defaults.mapStyleFile,
+    /^[A-Za-z0-9._-]+\.json$/, 64);
+  const mapFile = mapSetting(runtimeConfig[RUNTIME_KEYS.mapFile], defaults.mapFile,
+    /^\/tiledata\/[A-Za-z0-9._-]+\.pmtiles$/, '/tiledata/'.length + 128);
+  const mapErrors = [];
+  if (mapStyleFile === null) mapErrors.push('invalid-map-style');
+  if (mapFile === null) mapErrors.push('invalid-map-file');
+
+  const tileOverride = pickStringValue(runtimeConfig, RUNTIME_KEYS.tileUrlTemplate);
+  // An invalid file disables mapping via mapErrors; it never becomes a request path.
+  const archiveName = (mapFile ?? defaults.mapFile).slice('/tiledata/'.length, -'.pmtiles'.length);
+  const tileBase = new URL(defaults.tileUrlTemplate).origin;
+  const tileUrlTemplate = tileOverride ?? `${tileBase}/${archiveName}/{z}/{x}/{y}.mvt`;
+  const tileMetadataUrl = !tileOverride && mapFile ? `${tileBase}/${archiveName}/metadata` : null;
 
   const glyphUrlTemplate = pickStringValue(
     runtimeConfig,
@@ -115,6 +136,10 @@ export function resolveAppConfig(options = {}) {
 
   return {
     wsUrl,
+    mapStyleFile,
+    mapFile,
+    mapErrors,
+    tileMetadataUrl,
     tileUrlTemplate,
     glyphUrlTemplate,
     ownshipDisEntityId,

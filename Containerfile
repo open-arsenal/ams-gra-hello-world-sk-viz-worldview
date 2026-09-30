@@ -1,4 +1,4 @@
-# Global ARGs — MUST be before the first FROM so --build-arg values
+# Global ARGs must be before the first FROM so --build-arg values
 # substitute into FROM instructions. ARGs declared between stages are
 # stage-scoped and --build-arg will NOT override them in FROM lines.
 #
@@ -29,13 +29,23 @@ WORKDIR /build
 COPY package*.json ./
 RUN npm ci
 
-# Download Open Sans Regular PBF glyphs for Mapbox styling offline.
+# Download Open Sans Regular/Semibold PBF glyphs for offline map labels.
 ENV FONT_ZIP_SHA256=3a7a6c2dcd940a840aa6ffac8f39758252a667a0b329945b071fb44bf00e7f47
 RUN mkdir -p public/fonts
 RUN curl -fsSL -o /tmp/fonts.zip https://github.com/openmaptiles/fonts/releases/download/v2.0/v2.0.zip
 RUN echo "${FONT_ZIP_SHA256}  /tmp/fonts.zip" | sha256sum -c -
 
-COPY . .
+# Copy in required assets
+COPY Makefile index.html vite.config.js vitest.config.js eslint.config.mjs jsdoc.json ./
+COPY README.md CONTRIBUTING.md LICENSE INTENT.md ./
+COPY compose.yaml compose.build.yaml compose.dev.yaml env.example ports.json dependencies.json ./
+COPY tests/ ./tests/
+COPY docs/ ./docs/
+COPY LICENSES/ ./LICENSES/
+COPY src/ ./src/
+COPY docker/ ./docker/
+COPY scripts/ ./scripts/
+COPY public/map-styles/ ./public/map-styles/
 
 RUN unzip -qo /tmp/fonts.zip -d public/fonts/
 
@@ -51,6 +61,7 @@ FROM ${RUNTIME_IMAGE} AS runtime
 RUN rm -rf /usr/share/nginx/html/*
 # Copy static assets from builder-cache stage
 COPY --from=builder-cache /build/dist /usr/share/nginx/html
+COPY --from=builder-cache /build/LICENSES/maplibre-demotiles /usr/share/nginx/html/licenses/maplibre-demotiles
 # Generate runtime-config.js from container environment on startup.
 COPY docker/40-runtime-config.sh /docker-entrypoint.d/40-runtime-config.sh
 RUN chmod +x /docker-entrypoint.d/40-runtime-config.sh
