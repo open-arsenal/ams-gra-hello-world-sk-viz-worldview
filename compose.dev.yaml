@@ -13,7 +13,7 @@ services:
     build:
       context: .
       dockerfile: Containerfile
-      target: builder
+      target: dev
     image: registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/viz/worldview/builder:latest
     volumes:
       - .:/workspace:Z

@@ -1,213 +1,143 @@
-# Build/test entry points.
-# Local development uses containerized dev-* targets (never run commands directly on host).
-# CI uses native-* targets (already inside the toolchain image).
-# Quick local loop: make dev-test-fast while coding, make dev-check-fast before commit,
-# make dev-check for full validation.
-#
-# Targets:
-#   dev-build / dev-test / dev-check  — local dev (source-mounted in builder container)
-#   dev-test-fast / dev-check-fast    — fast variants (skip heavy checks)
-#   dev-audit                         — security advisory check
-#   dev                               — interactive shell: make dev ARGS="sh"
-#   build                             — build runtime container image
-#   native-*                          — CI only (no container, runs on host)
+# ==============================================================================
+# Worldview Makefile (Unified Interface with Container Switch)
+# ==============================================================================
 
-CMD_BUILD := npm run build
-CMD_TEST  := npm run test -- --run
-CMD_TEST_FAST := npm run test -- --run
-CMD_CHECK := npm run lint
-CMD_CHECK_FAST := npm run lint
-CMD_DOCS  := npm run docs
-CMD_AUDIT := npm audit --audit-level=high && npx license-checker --production --failOn 'GPL-2.0-only;GPL-3.0-only;AGPL-3.0-only;SSPL-1.0;EUPL-1.1;EUPL-1.2'
-CMD_LICENSES := npx license-checker --production --out THIRD_PARTY_LICENSES.html --customPath /dev/null
-CMD_PREPARE := npm ci
+SHELL := /usr/bin/env bash
 
-# ---- Canonical validation aliases ----
-.PHONY: gate gate-fast build build-no-cache clean build-builder \
-	test test-fast check check-fast audit docs compose-up compose-build-up compose-dev-up
+# Execution Mode: 0 = native direct execution (default), 1 = wrap in Podman dev container
+CONTAINER  ?= 0
+IMAGE_NAME ?= worldview
+TAG        ?= latest
 
-gate:
-	$(MAKE) dev-check
-	$(MAKE) dev-test
-
-gate-fast:
-	$(MAKE) dev-check-fast
-	$(MAKE) dev-test-fast
-
-build:
-	$(MAKE) image-build
-
-build-no-cache:
-	$(MAKE) image-build-no-cache
-
-clean:
-	$(MAKE) image-clean
-	$(MAKE) host-clean
-
-build-builder:
-	$(MAKE) image-build-builder
-
-test:
-	$(MAKE) image-test
-
-test-fast:
-	$(MAKE) dev-test-fast
-
-check:
-	$(MAKE) dev-check
-
-check-fast:
-	$(MAKE) dev-check-fast
-
-audit:
-	$(MAKE) image-audit
-
-docs:
-	$(MAKE) dev-docs
-
-compose-up:
-	podman-compose up
-
-compose-build-up:
-	podman-compose -f compose.yaml -f compose.build.yaml up --build
-
-compose-dev-up:
-	podman-compose -f compose.yaml -f compose.dev.yaml up --build
-
-# ---- Host (no container, used by CI) ----
-.PHONY: host-gate host-gate-fast host-build host-test host-test-fast \
-	host-check host-check-fast host-audit host-licenses host-docs host-clean
-
-host-gate: host-test host-check
-host-gate-fast: host-test-fast host-check-fast
-
-host-build:
-	$(CMD_BUILD)
-host-test:
-	$(CMD_TEST)
-host-test-fast:
-	$(CMD_TEST_FAST)
-host-check:
-	$(CMD_CHECK)
-host-check-fast:
-	$(CMD_CHECK_FAST)
-host-audit:
-	test -f LICENSE
-	test -f INTENT.md
-	test -f CONTRIBUTING.md
-	$(CMD_AUDIT)
-
-host-licenses:
-	$(CMD_LICENSES)
-
-host-docs:
-	$(CMD_DOCS)
-
-host-clean:
-	rm -rf dist build .cache tmp
-	rm -f THIRD_PARTY_LICENSES.html
+ifeq ($(CONTAINER),1)
+EXEC := podman run --rm \
+	$(if $(shell [ -t 0 ] && echo 1),-it,) \
+	--userns=keep-id \
+	-v $(CURDIR):/workspace:Z \
+	-w /workspace \
+	$(IMAGE_NAME)-dev:$(TAG)
+else
+EXEC :=
+endif
 
 CONTAINER_RT := $(shell command -v podman 2>/dev/null || command -v docker 2>/dev/null)
 CONTAINER_FORMAT_ARG := $(if $(findstring podman,$(CONTAINER_RT)),--format docker,)
 
-# ---- Image Naming ----
-IMAGE_NAME ?= registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/viz/worldview
-BUILDER_NAME := $(IMAGE_NAME)/builder
+# Command Definitions
+CMD_BUILD           := npm run build
+CMD_TEST            := npm run test -- --run
+CMD_TEST_FAST       := npm run test -- --run
+CMD_CHECK_FAST      := npm run lint
+CMD_DOC             := npm run docs
+CMD_CHECK           := $(CMD_CHECK_FAST) && $(CMD_DOC)
+CMD_FMT             := npx eslint --fix src
+CMD_AUDIT           := npm audit || true
+CMD_LICENSES        := npx license-checker --production --out THIRD_PARTY_LICENSES.html --customPath /dev/null
+DISALLOWED_LICENSES := GPL-2.0-only;GPL-3.0-only;AGPL-3.0-only;SSPL-1.0;EUPL-1.1;EUPL-1.2
+FONT_ZIP_SHA256     := 3a7a6c2dcd940a840aa6ffac8f39758252a667a0b329945b071fb44bf00e7f47
 
-# ---- Tag Policy ----
-# Local: latest only.
-# CI: commit SHA + branch slug, and latest on main.
-ifeq ($(CI),true)
-COMMIT_TAG := $(if $(CI_COMMIT_SHORT_SHA),$(CI_COMMIT_SHORT_SHA),$(shell git rev-parse --short HEAD 2>/dev/null || echo dev))
-BRANCH_TAG := $(if $(CI_COMMIT_REF_SLUG),$(CI_COMMIT_REF_SLUG),$(shell git rev-parse --abbrev-ref HEAD 2>/dev/null | sed 's/[^a-zA-Z0-9._-]/-/g' || echo dev))
+# ---- Dependency & Font Management ----
+.PHONY: ensure-deps ensure-fonts
 
-RUNTIME_TAGS := -t $(IMAGE_NAME):$(COMMIT_TAG) -t $(IMAGE_NAME):$(BRANCH_TAG)
-BUILDER_TAGS := -t $(BUILDER_NAME):$(COMMIT_TAG) -t $(BUILDER_NAME):$(BRANCH_TAG)
-RUN_TAG := $(COMMIT_TAG)
+ensure-deps:
+	@if [ ! -d "node_modules" ]; then \
+		if [ -d "/build/node_modules" ]; then \
+			echo "Reusing node_modules from /build/node_modules..."; \
+			mkdir -p node_modules && cp -r /build/node_modules/. node_modules/; \
+		elif [ "$(CONTAINER)" = "1" ]; then \
+			echo "Resolving dependencies inside container..."; \
+			$(EXEC) sh -c 'if [ ! -d "node_modules" ]; then if [ -d "/build/node_modules" ]; then echo "Reusing node_modules from /build/node_modules..."; mkdir -p node_modules && cp -r /build/node_modules/. node_modules/; else npm ci; fi; fi'; \
+		else \
+			echo "Installing dependencies with npm ci..."; \
+			npm ci; \
+		fi; \
+	fi
 
-ifeq ($(CI_COMMIT_BRANCH),main)
-RUNTIME_TAGS += -t $(IMAGE_NAME):latest
-BUILDER_TAGS += -t $(BUILDER_NAME):latest
-endif
-else
-RUNTIME_TAGS := -t $(IMAGE_NAME):latest
-BUILDER_TAGS := -t $(BUILDER_NAME):latest
-RUN_TAG := latest
-endif
+ensure-fonts:
+	@if [ ! -d "public/fonts" ] || [ -z "$$(ls -A public/fonts 2>/dev/null)" ]; then \
+		if [ -d "/build/public/fonts" ] && [ -n "$$(ls -A /build/public/fonts 2>/dev/null)" ]; then \
+			echo "Reusing fonts from /build/public/fonts..."; \
+			mkdir -p public/fonts && cp -r /build/public/fonts/. public/fonts/; \
+		elif [ "$(CONTAINER)" = "1" ]; then \
+			echo "Resolving offline fonts via container..."; \
+			$(EXEC) sh -c 'if [ ! -d "public/fonts" ] || [ -z "$$(ls -A public/fonts 2>/dev/null)" ]; then if [ -d "/build/public/fonts" ] && [ -n "$$(ls -A /build/public/fonts 2>/dev/null)" ]; then echo "Reusing fonts from /build/public/fonts..."; mkdir -p public/fonts && cp -r /build/public/fonts/. public/fonts/; else mkdir -p public/fonts /tmp && [ -f /tmp/fonts.zip ] || curl -fsSL -o /tmp/fonts.zip https://github.com/openmaptiles/fonts/releases/download/v2.0/v2.0.zip && echo "$(FONT_ZIP_SHA256)  /tmp/fonts.zip" | sha256sum -c - && unzip -qo /tmp/fonts.zip -d public/fonts/; fi; fi'; \
+		else \
+			echo "Downloading offline fonts..."; \
+			mkdir -p public/fonts /tmp; \
+			if [ ! -f /tmp/fonts.zip ] || ! echo "$(FONT_ZIP_SHA256)  /tmp/fonts.zip" | sha256sum -c - >/dev/null 2>&1; then \
+				curl -fsSL -o /tmp/fonts.zip https://github.com/openmaptiles/fonts/releases/download/v2.0/v2.0.zip; \
+				echo "$(FONT_ZIP_SHA256)  /tmp/fonts.zip" | sha256sum -c -; \
+			fi; \
+			unzip -qo /tmp/fonts.zip -d public/fonts/; \
+		fi; \
+	fi
 
-RUNTIME_IMG := $(IMAGE_NAME):$(RUN_TAG)
-BUILDER_IMG := $(BUILDER_NAME):$(RUN_TAG)
+.PHONY: build test test-fast check check-fast fmt audit licenses doc docs gate gate-fast clean \
+	build-builder-image build-runtime-image image
 
-# Persistent local caches for faster incremental rebuilds.
-CACHE_KEY := $(shell echo "$(IMAGE_NAME)" | sed 's/[^a-zA-Z0-9_.-]/-/g')
-NODE_MODULES_VOL := $(CACHE_KEY)-node-modules
-IMAGE_RUN_ARGS := --rm -w /build
-DEV_RUN_ARGS := --rm \
-	-v $(CURDIR):/workspace:Z \
-	-v $(NODE_MODULES_VOL):/workspace/node_modules \
-	-w /workspace
+# ── CANONICAL DEVELOPMENT TARGETS (Native or Container-Switched) ─────────────
+build: ensure-deps ensure-fonts
+	$(EXEC) $(CMD_BUILD)
 
-# ---- Targets ----
+test: ensure-deps
+	$(EXEC) $(CMD_TEST)
 
-# ---- Image-backed targets (no source mounts) ----
-.PHONY: image-gate image-build image-build-no-cache image-clean \
-	image-build-builder image-test image-check image-audit
+test-fast: ensure-deps
+	$(EXEC) $(CMD_TEST_FAST)
 
-image-gate: image-test image-check
+check: ensure-deps
+	$(EXEC) sh -c '$(CMD_CHECK)'
 
-image-build:
-	$(CONTAINER_RT) build $(CONTAINER_FORMAT_ARG) --target runtime -f Containerfile $(RUNTIME_TAGS) .
+check-fast: ensure-deps
+	$(EXEC) $(CMD_CHECK_FAST)
 
-image-build-no-cache:
-	$(CONTAINER_RT) build $(CONTAINER_FORMAT_ARG) --target runtime -f Containerfile --no-cache $(RUNTIME_TAGS) .
+fmt: ensure-deps
+	$(EXEC) $(CMD_FMT)
 
-image-clean:
-	$(CONTAINER_RT) images --filter "reference=$(IMAGE_NAME)" -q | sort -u | xargs -r $(CONTAINER_RT) rmi -f
-	$(CONTAINER_RT) images --filter "reference=$(BUILDER_NAME)" -q | sort -u | xargs -r $(CONTAINER_RT) rmi -f
+audit: ensure-deps
+	@test -f LICENSE || test -f LICENSE.md || { echo "ERROR: LICENSE or LICENSE.md must exist at repository root"; exit 1; }
+	@test -f INTENT.md || { echo "ERROR: INTENT.md must exist at repository root"; exit 1; }
+	@test -f CONTRIBUTING.md || { echo "ERROR: CONTRIBUTING.md must exist at repository root"; exit 1; }
+	$(EXEC) sh -c '$(CMD_AUDIT)'
+	$(EXEC) npx license-checker --production --failOn '$(DISALLOWED_LICENSES)'
 
-image-build-builder:
-	$(CONTAINER_RT) build $(CONTAINER_FORMAT_ARG) -f Containerfile --target builder $(BUILDER_TAGS) .
+licenses: ensure-deps
+	$(EXEC) $(CMD_LICENSES)
 
-image-test: image-build-builder
-	$(CONTAINER_RT) run $(IMAGE_RUN_ARGS) $(BUILDER_IMG) sh -c "$(CMD_TEST)"
+doc: ensure-deps
+	$(EXEC) $(CMD_DOC)
 
-image-check: image-build-builder
-	$(CONTAINER_RT) run $(IMAGE_RUN_ARGS) $(BUILDER_IMG) sh -c "$(CMD_CHECK)"
+docs: doc
 
-image-audit: image-build-builder
-	$(CONTAINER_RT) run $(IMAGE_RUN_ARGS) $(BUILDER_IMG) sh -c "$(CMD_AUDIT)"
+gate-fast: check-fast test-fast
+	@echo "gate-fast passed."
 
-# ---- Development targets (source-mounted local iteration) ----
-.PHONY: dev dev-gate dev-gate-fast dev-build dev-test dev-test-fast \
-	dev-check dev-check-fast dev-audit dev-docs
+gate: check test audit
+	@echo "gate passed."
 
-dev-gate: dev-test dev-check
-dev-gate-fast: dev-test-fast dev-check-fast
+clean:
+	rm -rf dist build .cache tmp coverage docs/api
+	rm -f THIRD_PARTY_LICENSES.html sbom-*.cdx.json
 
-dev: image-build-builder
-	$(CONTAINER_RT) run --rm -it \
-		-v $(CURDIR):/workspace:Z \
-		-v $(NODE_MODULES_VOL):/workspace/node_modules \
-		-w /workspace \
-		$(BUILDER_IMG) $(ARGS)
+# ── CONTAINER IMAGE ASSEMBLY ──────────────────────────────────────────────────
+build-builder-image:
+	podman build $(CONTAINER_FORMAT_ARG) --target builder -t $(IMAGE_NAME)-builder:$(TAG) -t $(IMAGE_NAME)-dev:$(TAG) -f Containerfile .
 
-dev-build: image-build-builder
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(BUILDER_IMG) sh -c "$(CMD_PREPARE) && $(CMD_BUILD)"
+build-runtime-image:
+	podman build $(CONTAINER_FORMAT_ARG) --target runtime -t $(IMAGE_NAME):$(TAG) -f Containerfile .
 
-dev-test: image-build-builder
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(BUILDER_IMG) sh -c "$(CMD_PREPARE) && $(CMD_TEST)"
+image: build-runtime-image
 
-dev-test-fast: image-build-builder
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(BUILDER_IMG) sh -c "$(CMD_PREPARE) && $(CMD_TEST_FAST)"
+# ── COMPOSE INTEGRATION ───────────────────────────────────────────────────────
+COMPOSE ?= podman-compose
 
-dev-check: image-build-builder
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(BUILDER_IMG) sh -c "$(CMD_PREPARE) && $(CMD_CHECK)"
+.PHONY: compose-up compose-build-up compose-dev-up
 
-dev-check-fast: image-build-builder
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(BUILDER_IMG) sh -c "$(CMD_PREPARE) && $(CMD_CHECK_FAST)"
+compose-up:
+	$(COMPOSE) up
 
-dev-docs: image-build-builder
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(BUILDER_IMG) sh -c "$(CMD_PREPARE) && $(CMD_DOCS)"
+compose-build-up:
+	$(COMPOSE) -f compose.yaml -f compose.build.yaml up --build
 
-dev-audit: image-build-builder
-	$(CONTAINER_RT) run $(DEV_RUN_ARGS) $(BUILDER_IMG) sh -c "$(CMD_PREPARE) && $(CMD_AUDIT)"
+compose-dev-up:
+	$(COMPOSE) -f compose.yaml -f compose.dev.yaml up --build

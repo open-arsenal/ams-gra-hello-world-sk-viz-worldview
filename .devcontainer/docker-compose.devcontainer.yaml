@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Containerfile
-      target: builder
+      target: dev
     volumes:
       - .:/workspace:Z
     # Keep the container running so the devcontainer can attach

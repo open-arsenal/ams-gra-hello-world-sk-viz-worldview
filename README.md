@@ -11,6 +11,7 @@
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Configuration](#configuration)
+- [Supported Development Paths](#supported-development-paths)
 - [Basic Usage](#basic-usage)
 - [Advanced Usage](#advanced-usage)
 - [Architecture](#architecture)
@@ -134,6 +135,40 @@ WORLDVIEW_WS_URL=ws://localhost:21400
 
 See [docs/configuration.md](docs/configuration.md) for the full reference.
 
+## Supported Development Paths
+
+This repository adopts the Unified Makefile Contract (`CONTAINER ?= 0`) and supports four development workflows:
+
+### 1. Direct Host Execution (Default)
+Run validation and builds directly on the host using the local Node.js toolchain:
+```bash
+make check       # Format, ESLint, and JSDoc documentation checks
+make test        # Run unit and integration tests (137 tests)
+make gate-fast   # Fast iteration loop (check-fast + test-fast)
+make gate        # Full validation gate (check + test + audit)
+make build       # Build client production bundle (vite build)
+```
+*Note: Node dependencies (`node_modules`) and offline Mapbox font glyphs (`public/fonts`) are automatically resolved via `ensure-deps` and `ensure-fonts`.*
+
+### 2. Containerized Development (`CONTAINER=1`)
+Wrap execution in a development container via Podman without requiring local Node.js tooling:
+```bash
+export CONTAINER=1
+make gate-fast   # Executes check-fast and test-fast inside worldview-dev container
+make gate        # Executes full validation gate inside container
+```
+
+### 3. Container Image Assembly
+Build the multi-stage container images locally:
+```bash
+make build-runtime-image    # Build minimal production runtime image (worldview:latest)
+make build-builder-image    # Build builder/dev images (worldview-builder:latest, worldview-dev:latest)
+make image                  # Alias to build-runtime-image
+```
+
+### 4. Devcontainer Integration
+Open in VS Code Dev Containers or any OCI-compliant devcontainer CLI (`.devcontainer/devcontainer.json` targets the `dev` stage in `Containerfile`).
+
 ## Basic Usage
 
 The default Compose file runs published images. Its optional tileserver mounts
@@ -187,7 +222,7 @@ See [docs/architecture.md](docs/architecture.md) for component details and [docs
 To build the JSDoc API reference locally:
 
 ```bash
-make dev-docs
+make doc
 ```
 
 The generated HTML documentation will be placed in `docs/api/`.
