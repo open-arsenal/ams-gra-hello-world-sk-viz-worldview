@@ -9,7 +9,7 @@
 # which resolves to "FROM registry.gitlab.com/group/project/builder:abc1234",
 # pulling the cached builder instead of rebuilding from source.
 ARG BUILD_IMAGE=docker.io/library/node:24.11.0-alpine
-ARG RUNTIME_IMAGE=docker.io/library/nginx:alpine
+ARG RUNTIME_IMAGE=docker.io/library/nginx:1.31.6-alpine
 ARG BUILDER_PREFIX=
 ARG BUILDER_TAG=
 
@@ -17,7 +17,9 @@ ARG BUILDER_TAG=
 FROM ${BUILD_IMAGE} AS dev
 
 # Install build tools: curl/unzip for font fetch, make for CI targets
-RUN apk add --no-cache curl unzip make
+RUN apk add --no-cache bash curl unzip make \
+    && mkdir -p /home/node/.npm /workspace \
+    && chmod -R a+rwX /home/node /workspace
 
 WORKDIR /workspace
 
@@ -49,8 +51,10 @@ COPY public/map-styles/ ./public/map-styles/
 
 RUN unzip -qo /tmp/fonts.zip -d public/fonts/
 
-# Build the application
-RUN npm run build
+# Build the application, third-party license report, and documentation
+RUN npm run build \
+    && npx license-checker --production --out THIRD_PARTY_LICENSES.html --customPath /dev/null \
+    && npm run docs
 
 # ---- Builder Cache ----
 FROM ${BUILDER_PREFIX}builder${BUILDER_TAG} AS builder-cache

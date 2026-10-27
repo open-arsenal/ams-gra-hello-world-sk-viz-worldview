@@ -17,7 +17,9 @@ TAG="${2:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
 ARCH="${3:?Usage: bundle.sh <runtime|devkit> <tag> <arch>}"
 COMMIT="${CI_COMMIT_SHA:-$(git rev-parse HEAD)}"
 PIPELINE_URL="${CI_PIPELINE_URL:-local}"
-REGISTRY="${CI_REGISTRY_IMAGE:-registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/viz/worldview}"
+CI_REGISTRY="${CI_REGISTRY:-registry.gitlab.com}"
+HELLO_WORLD_SK_NAMESPACE="${HELLO_WORLD_SK_NAMESPACE:-open-arsenal/ams-gra/hello-world-sk}"
+REGISTRY="${CI_REGISTRY_IMAGE:-${CI_REGISTRY}/${HELLO_WORLD_SK_NAMESPACE}/viz/worldview}"
 RUNTIME_IMAGE_REF="${REGISTRY}:${TAG}"
 BUILDER_IMAGE_REF="${REGISTRY}/builder:${TAG}"
 TILESERVER_IMAGE="${TILESERVER_IMAGE:-docker.io/protomaps/go-pmtiles:v1.30.1}"
@@ -53,6 +55,28 @@ set_compose_image() {
   sed -i -E 's|^( *image: ).*/'"${image_name}"':.*$|\1'"${image_ref}"'|' "$path"
 }
 
+# Generate architecture-specific SBOMs if missing and syft is available.
+if [[ ! -f "sbom-runtime-${ARCH}.cdx.json" ]]; then
+  if command -v syft >/dev/null 2>&1; then
+    echo "Generating sbom-runtime-${ARCH}.cdx.json using syft..."
+    syft --platform "linux/${ARCH}" registry:"${RUNTIME_IMAGE_REF}" -o cyclonedx-json > "sbom-runtime-${ARCH}.cdx.json"
+  fi
+fi
+
+if [[ ! -f "sbom-tileserver-${ARCH}.cdx.json" ]]; then
+  if command -v syft >/dev/null 2>&1; then
+    echo "Generating sbom-tileserver-${ARCH}.cdx.json using syft..."
+    syft --platform "linux/${ARCH}" registry:"${TILESERVER_IMAGE}" -o cyclonedx-json > "sbom-tileserver-${ARCH}.cdx.json"
+  fi
+fi
+
+if [[ "$VARIANT" == "devkit" && ! -f "sbom-builder-${ARCH}.cdx.json" ]]; then
+  if command -v syft >/dev/null 2>&1; then
+    echo "Generating sbom-builder-${ARCH}.cdx.json using syft..."
+    syft --platform "linux/${ARCH}" registry:"${BUILDER_IMAGE_REF}" -o cyclonedx-json > "sbom-builder-${ARCH}.cdx.json"
+  fi
+fi
+
 # Require matching architecture evidence before saving images or replacing output.
 require_file "sbom-runtime-${ARCH}.cdx.json"
 require_file "sbom-tileserver-${ARCH}.cdx.json"
@@ -87,6 +111,77 @@ cp env.example "${BUNDLE_DIR}/env.example"
 
 # ── Assemble LICENSE/LICENSES/ and sboms/ directories ─────────────────────────
 mkdir -p "${BUNDLE_DIR}/LICENSES" "${BUNDLE_DIR}/sboms"
+
+extract_licenses() {
+  if [[ -f "THIRD_PARTY_LICENSES.html" ]]; then
+    return 0
+  fi
+
+  if command -v npx >/dev/null 2>&1 && [[ -d "node_modules" ]]; then
+    echo "Generating THIRD_PARTY_LICENSES.html using local npx..."
+    npx license-checker --production --out THIRD_PARTY_LICENSES.html --customPath /dev/null
+    return 0
+  fi
+
+  echo "Extracting THIRD_PARTY_LICENSES.html from ${BUILDER_IMAGE_REF}..."
+  local container_id=""
+
+  if ! container_id=$(buildah from --arch="${ARCH}" "${BUILDER_IMAGE_REF}"); then
+    echo "ERROR: failed to create extraction container from ${BUILDER_IMAGE_REF}" >&2
+    exit 1
+  fi
+
+  if buildah run "$container_id" test -f /build/THIRD_PARTY_LICENSES.html 2>/dev/null; then
+    if ! buildah run "$container_id" cat /build/THIRD_PARTY_LICENSES.html > THIRD_PARTY_LICENSES.html; then
+      buildah rm "$container_id" >/dev/null 2>&1 || true
+      echo "ERROR: failed to extract /build/THIRD_PARTY_LICENSES.html from ${BUILDER_IMAGE_REF}" >&2
+      exit 1
+    fi
+  else
+    if ! buildah run "$container_id" sh -c 'cd /build && npx license-checker --production --out THIRD_PARTY_LICENSES.html --customPath /dev/null && cat THIRD_PARTY_LICENSES.html' > THIRD_PARTY_LICENSES.html; then
+      buildah rm "$container_id" >/dev/null 2>&1 || true
+      echo "ERROR: failed to generate THIRD_PARTY_LICENSES.html from ${BUILDER_IMAGE_REF}" >&2
+      exit 1
+    fi
+  fi
+
+  buildah rm "$container_id" >/dev/null 2>&1 || true
+}
+
+extract_docs() {
+  if [[ -d "docs/api" ]]; then
+    return 0
+  fi
+
+  if command -v npm >/dev/null 2>&1 && [[ -d "node_modules" ]]; then
+    echo "Generating API documentation using local npm..."
+    npm run docs || true
+    if [[ -d "docs/api" ]]; then
+      return 0
+    fi
+  fi
+
+  echo "Extracting API documentation from ${BUILDER_IMAGE_REF}..."
+  local container_id=""
+
+  if ! container_id=$(buildah from --arch="${ARCH}" "${BUILDER_IMAGE_REF}" 2>/dev/null); then
+    echo "WARNING: failed to create extraction container from ${BUILDER_IMAGE_REF} for docs" >&2
+    return 0
+  fi
+
+  if ! buildah run "$container_id" test -d /build/docs/api 2>/dev/null; then
+    buildah run "$container_id" sh -c 'cd /build && npm run docs' >/dev/null 2>&1 || true
+  fi
+
+  if buildah run "$container_id" test -d /build/docs/api 2>/dev/null; then
+    mkdir -p docs
+    buildah run "$container_id" tar -cf - -C /build docs/api | tar -xf - -C .
+  fi
+
+  buildah rm "$container_id" >/dev/null 2>&1 || true
+}
+
+extract_licenses
 
 # Required contract files
 require_file LICENSE
@@ -132,6 +227,7 @@ if [[ "$VARIANT" == "devkit" ]]; then
   cp compose.build.yaml "${BUNDLE_DIR}/compose.build.yaml"
   set_compose_image "${BUNDLE_DIR}/compose.build.yaml" "${PROJECT}" "${RUNTIME_IMAGE_REF}"
 
+  extract_docs
   if [[ -d "docs/api" ]]; then
     echo "Bundling generated API documentation..."
     mkdir -p "${BUNDLE_DIR}/docs"
