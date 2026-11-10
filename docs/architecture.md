@@ -7,22 +7,24 @@ Worldview is a CesiumJS-based 3D situational awareness viewer that renders DIS
 
 ```mermaid
 flowchart TD
-    G[Graupel] -->|WebSocket :21400| B[Browser]
-    B -->|HTTP :21500| W[Worldview Client<br>nginx]
-    B -->|HTTP :21501| T[Tileserver<br>go-pmtiles]
+    G[Graupel :21400] -->|WebSocket /ws proxy| W[Worldview Client<br>nginx :21500]
+    B[Browser] <-->|HTTP + WebSocket /ws :21500| W
+    B -->|HTTP :21501| T[Tileserver<br>go-pmtiles :21501]
 ```
 
 - **Client**: Vite-built CesiumJS frontend served by nginx.
+  Nginx reverse-proxies `/ws` requests to Graupel on port `21400` (using `GRAUPEL_UPSTREAM`, `host.containers.internal:21400`, or `169.254.1.2:21400` fallback), so the browser connects over same-origin `/ws` by default.
   Receives multiplexed CZML entity state and UCI perceived-state messages (in OMS LA CAL JSON format) via
   WebSocket from Graupel, applies dead reckoning extrapolation per frame, and
   renders tracks with trails, labels, RF pulse animations, UCI platform health,
   specific UCI subsystem metric rows, UCI operator alert popups, and UCI RF signal report
   log entries.
 
-- **Tileserver**: Optional `go-pmtiles` service serving local map archives
+- **Tileserver**: `go-pmtiles` service serving local map archives
   over HTTP with CORS enabled. Host `./tiledata` mounts at `/tiledata`. The default
-  is MapLibre's `world.pmtiles` archive (about 4 MB). Protomaps
-  `v4.pmtiles` is also supported.
+  MapLibre `world.pmtiles` archive (about 4 MB) is baked into the client image and
+  seeded automatically into `/tiledata/world.pmtiles` at startup. Optional Protomaps
+  `v4.pmtiles` archives are also supported.
   Its health check reads the selected archive. The client can start if it fails.
 - **Map loading**: `src/map-style.js` loads the selected style, checks local map
   metadata and sets the configured tile and font URLs. `src/map.js` starts the
@@ -63,9 +65,11 @@ variables (`WORLDVIEW_*`). See [Configuration](configuration.md) for the
 complete reference and [Contracts](contracts.md) for external interfaces.
 
 The nginx entrypoint script `docker/40-runtime-config.sh` writes
-`runtime-config.js` from environment variables, which the browser reads at page
-load. When variables are unset, the client derives defaults from the page
-origin.
+`runtime-config.js` and `/etc/nginx/conf.d/default.conf` from environment
+variables at container startup. When variables are unset, the browser client
+derives defaults from the page origin (connecting to same-origin `/ws` for the
+Graupel stream) and Nginx routes `/ws` to the discovered container host gateway
+on port `21400`.
 
 ## Entity lifecycle
 

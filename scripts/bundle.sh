@@ -108,6 +108,52 @@ fi
 cp compose.yaml "${BUNDLE_DIR}/compose.yaml"
 set_compose_image "${BUNDLE_DIR}/compose.yaml" "${PROJECT}" "${RUNTIME_IMAGE_REF}"
 cp env.example "${BUNDLE_DIR}/env.example"
+mkdir -p "${BUNDLE_DIR}/tiledata"
+cp tiledata/.gitkeep "${BUNDLE_DIR}/tiledata/.gitkeep"
+
+WORLD_PMTILES_SHA256="9a4f4369aa49590f890b49b4885017d3623c29399c16654c2bd27238d964ae6d"
+WORLD_PMTILES_URL="https://demotiles.maplibre.org/pmtiles/vector/world.pmtiles"
+
+verify_world_pmtiles() {
+  local path="$1"
+  [[ -f "$path" ]] && echo "${WORLD_PMTILES_SHA256}  ${path}" | sha256sum -c - >/dev/null 2>&1
+}
+
+extract_world_pmtiles() {
+  local target_path="${BUNDLE_DIR}/tiledata/world.pmtiles"
+
+  for candidate in "tiledata/world.pmtiles" "/opt/worldview/tiledata/world.pmtiles" "/build/tiledata/world.pmtiles"; do
+    if verify_world_pmtiles "$candidate"; then
+      echo "Bundling verified world.pmtiles from ${candidate}..."
+      cp "$candidate" "$target_path"
+      return 0
+    fi
+  done
+
+  echo "Extracting world.pmtiles from ${RUNTIME_IMAGE_REF}..."
+  local container_id=""
+  if container_id=$(buildah from --arch="${ARCH}" "${RUNTIME_IMAGE_REF}" 2>/dev/null); then
+    if buildah run "$container_id" test -f /opt/worldview/tiledata/world.pmtiles 2>/dev/null; then
+      buildah run "$container_id" cat /opt/worldview/tiledata/world.pmtiles > "$target_path" || rm -f "$target_path"
+    fi
+    buildah rm "$container_id" >/dev/null 2>&1 || true
+  fi
+
+  if verify_world_pmtiles "$target_path"; then
+    return 0
+  fi
+
+  echo "Downloading world.pmtiles from ${WORLD_PMTILES_URL}..."
+  curl -fsSL -o "$target_path" "$WORLD_PMTILES_URL"
+  if ! verify_world_pmtiles "$target_path"; then
+    rm -f "$target_path"
+    echo "ERROR: failed to verify SHA-256 for world.pmtiles" >&2
+    exit 1
+  fi
+}
+
+extract_world_pmtiles
+require_file "${BUNDLE_DIR}/tiledata/world.pmtiles"
 
 # ── Assemble LICENSE/LICENSES/ and sboms/ directories ─────────────────────────
 mkdir -p "${BUNDLE_DIR}/LICENSES" "${BUNDLE_DIR}/sboms"

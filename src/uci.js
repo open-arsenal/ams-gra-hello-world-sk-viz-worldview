@@ -33,8 +33,14 @@ export const MAX_UCI_SUBSYSTEM_ROWS = 50;
 export const MAX_UCI_SERVICE_ROWS = 50;
 export const MAX_UCI_ALERT_POPUPS = 3;
 export const UCI_ALERT_POPUP_TTL_MS = 5000;
+export const UCI_HEALTH_STALE_AFTER_MS = 15000;
 export const MAX_UCI_EW_LOG_ENTRIES = 100;
 export const MAX_UCI_IR_LOG_ENTRIES = 100;
+export const MAX_ACTIVE_BEARING_RAYS = 32;
+export const MAX_OBSERVATION_REPORT_AGE_MS = 5000;
+export const DEFAULT_IR_RAY_MIN_INTERVAL_MS = 1000;
+export const DEFAULT_IR_RAY_MIN_ANGLE_RAD = (0.25 * Math.PI) / 180.0;
+export const DEFAULT_IR_RAY_MAX_PER_INTERVAL = 8;
 
 const RECOGNIZED_UCI_ROOT_SET = new Set(RECOGNIZED_UCI_ROOTS);
 
@@ -288,8 +294,11 @@ export function parseServiceStatusHealth(message) {
 export function createOfflineUciHealthState() {
     return {
         platform: OFFLINE_UCI_PLATFORM_HEALTH,
+        platformUpdatedAtMs: null,
         subsystems: new Map(),
+        subsystemUpdatedAtMs: new Map(),
         services: new Map(),
+        serviceUpdatedAtMs: new Map(),
     };
 }
 
@@ -389,10 +398,14 @@ export function parseSignalReportLogEntry(message) {
     };
 }
 
-/** Append a SignalReport to bounded EW log state. */
+/** Append a SignalReport to bounded EW log state, deduplicating by reportId. */
 export function applyUciEwLogMessage(entries, message) {
-    const nextEntries = [...(Array.isArray(entries) ? entries : []), parseSignalReportLogEntry(message)];
-    return nextEntries.slice(-MAX_UCI_EW_LOG_ENTRIES);
+    const parsed = parseSignalReportLogEntry(message);
+    const base = Array.isArray(entries) ? entries : [];
+    if (parsed.reportId && base.some((item) => item.reportId === parsed.reportId)) {
+        return base;
+    }
+    return [...base, parsed].slice(-MAX_UCI_EW_LOG_ENTRIES);
 }
 
 /** Extract a displayable IR log summary from a UCI ObservationMeasurementReport body. */
@@ -447,14 +460,101 @@ export function parseObservationMeasurementReportLogEntry(message) {
     };
 }
 
-/** Append an ObservationMeasurementReport to bounded IR log state. */
+/** Append an ObservationMeasurementReport to bounded IR log state, deduplicating by reportId. */
 export function applyUciIrLogMessage(entries, message) {
-    const nextEntries = [...(Array.isArray(entries) ? entries : []), parseObservationMeasurementReportLogEntry(message)];
-    return nextEntries.slice(-MAX_UCI_IR_LOG_ENTRIES);
+    const parsed = parseObservationMeasurementReportLogEntry(message);
+    const base = Array.isArray(entries) ? entries : [];
+    if (parsed.reportId && base.some((item) => item.reportId === parsed.reportId)) {
+        return base;
+    }
+    return [...base, parsed].slice(-MAX_UCI_IR_LOG_ENTRIES);
+}
+
+/** Return true when an ObservationMeasurementReport is fresh enough for live bearing-ray animation. */
+export function isFreshObservationReport(
+    entry,
+    nowMs = Date.now(),
+    maxAgeMs = MAX_OBSERVATION_REPORT_AGE_MS,
+) {
+    if (!entry || !Array.isArray(entry.measurements) || entry.measurements.length === 0) {
+        return false;
+    }
+    if (!entry.timestamp) {
+        return true;
+    }
+    const parsedMs = Date.parse(entry.timestamp);
+    if (!Number.isFinite(parsedMs) || !Number.isFinite(nowMs)) {
+        return true;
+    }
+    const thresholdMs = Number.isFinite(maxAgeMs) && maxAgeMs > 0
+        ? maxAgeMs
+        : MAX_OBSERVATION_REPORT_AGE_MS;
+    return nowMs - parsedMs <= thresholdMs;
+}
+
+/** Create a stateful rate limiter for IR bearing-ray rendering across angular sectors and bursts. */
+export function createIrBearingRayLimiter({
+    minIntervalMs = DEFAULT_IR_RAY_MIN_INTERVAL_MS,
+    minAngleRad = DEFAULT_IR_RAY_MIN_ANGLE_RAD,
+    maxRaysPerInterval = DEFAULT_IR_RAY_MAX_PER_INTERVAL,
+} = {}) {
+    const sectorLastRenderedMs = new Map();
+    const recentRenderTimestampsMs = [];
+    const twoPi = 2.0 * Math.PI;
+    const intervalMs = Number.isFinite(minIntervalMs) && minIntervalMs > 0
+        ? minIntervalMs
+        : DEFAULT_IR_RAY_MIN_INTERVAL_MS;
+    const stepRad = Number.isFinite(minAngleRad) && minAngleRad > 0
+        ? minAngleRad
+        : DEFAULT_IR_RAY_MIN_ANGLE_RAD;
+    const maxPerInterval = Number.isFinite(maxRaysPerInterval) && maxRaysPerInterval >= 1
+        ? Math.floor(maxRaysPerInterval)
+        : DEFAULT_IR_RAY_MAX_PER_INTERVAL;
+    const fullTurnBuckets = Math.max(1, Math.round(twoPi / stepRad));
+
+    return {
+        allow(azimuth, elevation, nowMs) {
+            if (!Number.isFinite(azimuth) || !Number.isFinite(elevation) || !Number.isFinite(nowMs)) {
+                return false;
+            }
+
+            while (
+                recentRenderTimestampsMs.length > 0
+                && nowMs - recentRenderTimestampsMs[0] >= intervalMs
+            ) {
+                recentRenderTimestampsMs.shift();
+            }
+            if (recentRenderTimestampsMs.length >= maxPerInterval) {
+                return false;
+            }
+
+            const normAz = ((azimuth % twoPi) + twoPi) % twoPi;
+            const azBucket = Math.round(normAz / stepRad) % fullTurnBuckets;
+            const elBucket = Math.round(elevation / stepRad);
+            const sectorKey = `${azBucket}:${elBucket}`;
+            const prevSectorMs = sectorLastRenderedMs.get(sectorKey);
+            if (prevSectorMs != null && nowMs - prevSectorMs < intervalMs) {
+                return false;
+            }
+
+            sectorLastRenderedMs.delete(sectorKey);
+            sectorLastRenderedMs.set(sectorKey, nowMs);
+            if (sectorLastRenderedMs.size > 256) {
+                const oldestKey = sectorLastRenderedMs.keys().next().value;
+                sectorLastRenderedMs.delete(oldestKey);
+            }
+            recentRenderTimestampsMs.push(nowMs);
+            return true;
+        },
+        reset() {
+            sectorLastRenderedMs.clear();
+            recentRenderTimestampsMs.length = 0;
+        },
+    };
 }
 
 /** Apply a UCI health message to immutable display state. */
-export function applyUciHealthMessage(state, messageType, message, config = {}) {
+export function applyUciHealthMessage(state, messageType, message, config = {}, nowMs = Date.now()) {
     if (messageType === 'SystemStatus') {
         const platform = parseSystemStatusHealth(message, config);
         
@@ -468,6 +568,7 @@ export function applyUciHealthMessage(state, messageType, message, config = {}) 
         return {
             ...state,
             platform,
+            platformUpdatedAtMs: nowMs,
         };
     }
 
@@ -475,15 +576,20 @@ export function applyUciHealthMessage(state, messageType, message, config = {}) 
         const subsystem = parseSubsystemStatusHealth(message);
 
         const subsystems = new Map(state?.subsystems ?? []);
+        const subsystemUpdatedAtMs = new Map(state?.subsystemUpdatedAtMs ?? []);
         subsystems.delete(subsystem.id);
+        subsystemUpdatedAtMs.delete(subsystem.id);
         subsystems.set(subsystem.id, subsystem);
+        subsystemUpdatedAtMs.set(subsystem.id, nowMs);
         while (subsystems.size > MAX_UCI_SUBSYSTEM_ROWS) {
             const oldestId = subsystems.keys().next().value;
             subsystems.delete(oldestId);
+            subsystemUpdatedAtMs.delete(oldestId);
         }
         return {
             ...state,
             subsystems,
+            subsystemUpdatedAtMs,
         };
     }
 
@@ -491,17 +597,97 @@ export function applyUciHealthMessage(state, messageType, message, config = {}) 
         const service = parseServiceStatusHealth(message);
 
         const services = new Map(state?.services ?? []);
+        const serviceUpdatedAtMs = new Map(state?.serviceUpdatedAtMs ?? []);
         services.delete(service.id);
+        serviceUpdatedAtMs.delete(service.id);
         services.set(service.id, service);
+        serviceUpdatedAtMs.set(service.id, nowMs);
         while (services.size > MAX_UCI_SERVICE_ROWS) {
             const oldestId = services.keys().next().value;
             services.delete(oldestId);
+            serviceUpdatedAtMs.delete(oldestId);
         }
         return {
             ...state,
             services,
+            serviceUpdatedAtMs,
         };
     }
 
     return state;
+}
+
+/** Transition UCI platform, subsystem, and service health rows to Stale when producers stop reporting. */
+export function expireStaleUciHealthState(
+    state,
+    nowMs = Date.now(),
+    staleAfterMs = UCI_HEALTH_STALE_AFTER_MS,
+) {
+    if (!state || !Number.isFinite(nowMs) || !Number.isFinite(staleAfterMs) || staleAfterMs <= 0) {
+        return state;
+    }
+
+    let changed = false;
+    let nextPlatform = state.platform;
+    if (
+        state.platformUpdatedAtMs != null
+        && nowMs - state.platformUpdatedAtMs >= staleAfterMs
+        && state.platform?.stateLabel !== 'Stale'
+        && state.platform?.stateLabel !== 'Offline'
+    ) {
+        nextPlatform = {
+            ...state.platform,
+            state: 'STALE',
+            stateLabel: 'Stale',
+            healthLevel: UCI_HEALTH_LEVELS.UNKNOWN,
+        };
+        changed = true;
+    }
+
+    let nextSubsystems = state.subsystems;
+    if (state.subsystems instanceof Map && state.subsystemUpdatedAtMs instanceof Map) {
+        for (const [id, item] of state.subsystems.entries()) {
+            const updatedAt = state.subsystemUpdatedAtMs.get(id);
+            if (updatedAt != null && nowMs - updatedAt >= staleAfterMs && item.stateLabel !== 'Stale') {
+                if (nextSubsystems === state.subsystems) {
+                    nextSubsystems = new Map(state.subsystems);
+                }
+                nextSubsystems.set(id, {
+                    ...item,
+                    state: 'STALE',
+                    stateLabel: 'Stale',
+                    healthLevel: UCI_HEALTH_LEVELS.UNKNOWN,
+                });
+                changed = true;
+            }
+        }
+    }
+
+    let nextServices = state.services;
+    if (state.services instanceof Map && state.serviceUpdatedAtMs instanceof Map) {
+        for (const [id, item] of state.services.entries()) {
+            const updatedAt = state.serviceUpdatedAtMs.get(id);
+            if (updatedAt != null && nowMs - updatedAt >= staleAfterMs && item.stateLabel !== 'Stale') {
+                if (nextServices === state.services) {
+                    nextServices = new Map(state.services);
+                }
+                nextServices.set(id, {
+                    ...item,
+                    state: 'STALE',
+                    stateLabel: 'Stale',
+                    healthLevel: UCI_HEALTH_LEVELS.UNKNOWN,
+                });
+                changed = true;
+            }
+        }
+    }
+
+    if (!changed) return state;
+
+    return {
+        ...state,
+        platform: nextPlatform,
+        subsystems: nextSubsystems,
+        services: nextServices,
+    };
 }

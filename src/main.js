@@ -26,14 +26,18 @@ import {
     clearReconnectTimer,
 } from './websocket.js';
 import {
+    MAX_ACTIVE_BEARING_RAYS,
     MAX_UCI_ALERT_POPUPS,
     UCI_ALERT_POPUP_TTL_MS,
     applyUciEwLogMessage,
     applyUciHealthMessage,
     applyUciIrLogMessage,
     classifyGraupelPayload,
+    createIrBearingRayLimiter,
     createOfflineUciHealthState,
+    expireStaleUciHealthState,
     GRAUPEL_MESSAGE_KINDS,
+    isFreshObservationReport,
     parseOperatorNotificationAlert,
     parseNavigationReportWaypoint,
     UCI_HEALTH_LEVELS,
@@ -62,7 +66,19 @@ const scratchCanvasPos = new Cesium.Cartesian2();
 const IR_BEARING_RAY_LENGTH_METERS = 150_000;
 const IR_BEARING_RAY_MIN_INTERVAL_MS = 1000;
 const IR_BEARING_RAY_MIN_ANGLE_RAD = Cesium.Math.toRadians(0.25);
-let lastIrBearingRay = null;
+const irBearingRayLimiter = createIrBearingRayLimiter({
+    minIntervalMs: IR_BEARING_RAY_MIN_INTERVAL_MS,
+    minAngleRad: IR_BEARING_RAY_MIN_ANGLE_RAD,
+});
+const bearingRayPool = [];
+const activeBearingRays = [];
+const scratchRayDrPos = new Cesium.Cartesian3();
+const scratchRayEnuTransform = new Cesium.Matrix4();
+const scratchRayDirEcef = new Cesium.Cartesian3();
+const scratchRayOffset = new Cesium.Cartesian3();
+const scratchRayEndPoint = new Cesium.Cartesian3();
+let ewLogRenderScheduled = false;
+let irLogRenderScheduled = false;
 
 // Initialize the Cesium Viewer
 const viewer = new Cesium.Viewer('cesiumContainer', {
@@ -188,6 +204,8 @@ const STALE_POINT_COLOR = Cesium.Color.fromCssColorString('#707070').withAlpha(0
 const STALE_OUTLINE_COLOR = Cesium.Color.fromCssColorString('#595959').withAlpha(0.8);
 const STALE_LABEL_COLOR = Cesium.Color.fromCssColorString('#8f8f8f');
 const STALE_TRAIL_COLOR = Cesium.Color.fromCssColorString('#707070').withAlpha(0.35);
+const DOME_COLOR = Cesium.Color.fromCssColorString('#a855f7').withAlpha(0.08);
+const DOME_OUTLINE_COLOR = Cesium.Color.fromCssColorString('#a855f7').withAlpha(0.3);
 const STALE_DOME_COLOR = Cesium.Color.fromCssColorString('#7a7a7a').withAlpha(0.08);
 const STALE_DOME_OUTLINE_COLOR = Cesium.Color.fromCssColorString('#7a7a7a').withAlpha(0.25);
 
@@ -197,12 +215,19 @@ function nowSeconds() {
 
 function staleStatusForTrack(tracked) {
     const arrivalSeconds = tracked?.localArrivalMs != null ? tracked.localArrivalMs / 1000.0 : undefined;
-    return trackStatusLabel(arrivalSeconds, nowSeconds());
+    return trackStatusLabel(arrivalSeconds, nowSeconds(), appConfig.entityStaleSeconds);
 }
 
 function trackIsStale(tracked) {
     const arrivalSeconds = tracked?.localArrivalMs != null ? tracked.localArrivalMs / 1000.0 : undefined;
-    return isTrackStale(arrivalSeconds, nowSeconds());
+    return isTrackStale(arrivalSeconds, nowSeconds(), appConfig.entityStaleSeconds);
+}
+
+function hideHoverCard() {
+    const hoverCard = document.getElementById('map-hover-card');
+    if (hoverCard) {
+        hoverCard.style.display = 'none';
+    }
 }
 
 // Entities hidden by user clicking in the sidebar.
@@ -218,6 +243,7 @@ function toggleEntityVisibility(czmlId) {
         // Dismiss tooltip if it's pinned on the entity being hidden.
         if (pinnedTrackedId === czmlId) {
             pinnedTrackedId = null;
+            hideHoverCard();
         }
     }
     applySimulationVisibilityToTrack(tracked);
@@ -285,10 +311,10 @@ function applyTrackStaleStyling(tracked) {
     if (tracked.domeEntity?.ellipsoid) {
         tracked.domeEntity.ellipsoid.material = new Cesium.ColorMaterialProperty(stale
             ? STALE_DOME_COLOR
-            : Cesium.Color.YELLOW.withAlpha(0.08));
+            : DOME_COLOR);
         tracked.domeEntity.ellipsoid.outlineColor = new Cesium.ConstantProperty(stale
             ? STALE_DOME_OUTLINE_COLOR
-            : Cesium.Color.YELLOW.withAlpha(0.3));
+            : DOME_OUTLINE_COLOR);
     }
 }
 
@@ -298,7 +324,7 @@ function refreshTrackPresentation() {
 
     Object.values(trackedEntities).forEach((tracked) => {
         const arrivalSeconds = tracked.localArrivalMs != null ? tracked.localArrivalMs / 1000.0 : undefined;
-        if (isTrackReapable(arrivalSeconds, now)) {
+        if (isTrackReapable(arrivalSeconds, now, appConfig.entityReapSeconds)) {
             viewer.entities.remove(tracked.entity);
             if (tracked.trailEntity) viewer.entities.remove(tracked.trailEntity);
             if (tracked.domeEntity) viewer.entities.remove(tracked.domeEntity);
@@ -482,9 +508,28 @@ function renderUciEwLog() {
     log.scrollTop = log.scrollHeight;
 }
 
+function scheduleAnimationFrame(callback) {
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(callback);
+    } else {
+        setTimeout(callback, 16);
+    }
+}
+
+function scheduleUciEwLogRender() {
+    if (ewLogRenderScheduled) return;
+    ewLogRenderScheduled = true;
+    scheduleAnimationFrame(() => {
+        ewLogRenderScheduled = false;
+        renderUciEwLog();
+    });
+}
+
 function appendUciSignalReportLog(message) {
-    uciEwLogEntries = applyUciEwLogMessage(uciEwLogEntries, message);
-    renderUciEwLog();
+    const nextEntries = applyUciEwLogMessage(uciEwLogEntries, message);
+    if (nextEntries === uciEwLogEntries) return;
+    uciEwLogEntries = nextEntries;
+    scheduleUciEwLogRender();
 }
 
 function renderUciIrLog() {
@@ -521,66 +566,129 @@ function renderUciIrLog() {
     log.scrollTop = log.scrollHeight;
 }
 
-function shouldRenderIrBearingRay(azimuth, elevation, nowMs) {
-    if (!lastIrBearingRay) return true;
+function scheduleUciIrLogRender() {
+    if (irLogRenderScheduled) return;
+    irLogRenderScheduled = true;
+    scheduleAnimationFrame(() => {
+        irLogRenderScheduled = false;
+        renderUciIrLog();
+    });
+}
 
-    const ageMs = nowMs - lastIrBearingRay.renderedAtMs;
-    const dAz = Math.atan2(
-        Math.sin(azimuth - lastIrBearingRay.azimuth),
-        Math.cos(azimuth - lastIrBearingRay.azimuth)
-    );
-    const dEl = elevation - lastIrBearingRay.elevation;
-    const angularDelta = Math.hypot(dAz, dEl);
+function releaseActiveBearingRaySlot(slot) {
+    const idx = activeBearingRays.indexOf(slot);
+    if (idx !== -1) {
+        activeBearingRays.splice(idx, 1);
+    }
+    if (slot.timerId != null) {
+        clearTimeout(slot.timerId);
+        slot.timerId = null;
+    }
+    slot.active = false;
+    slot.entity.show = false;
+}
 
-    return ageMs >= IR_BEARING_RAY_MIN_INTERVAL_MS || angularDelta >= IR_BEARING_RAY_MIN_ANGLE_RAD;
+function clearAllActiveBearingRays() {
+    while (activeBearingRays.length > 0) {
+        const oldest = activeBearingRays.shift();
+        if (oldest.timerId != null) {
+            clearTimeout(oldest.timerId);
+            oldest.timerId = null;
+        }
+        oldest.active = false;
+        oldest.entity.show = false;
+    }
+}
+
+function acquireBearingRaySlot() {
+    for (const slot of bearingRayPool) {
+        if (!slot.active) {
+            return slot;
+        }
+    }
+
+    if (bearingRayPool.length < MAX_ACTIVE_BEARING_RAYS) {
+        const positions = [new Cesium.Cartesian3(), new Cesium.Cartesian3()];
+        const positionsProperty = new Cesium.CallbackProperty(() => positions, false);
+        const entity = viewer.entities.add({
+            polyline: {
+                positions: positionsProperty,
+                width: 1,
+                material: Cesium.Color.LIGHTGRAY.withAlpha(0.35),
+                arcType: Cesium.ArcType.NONE,
+            },
+            show: false,
+        });
+        const slot = { entity, positions, active: false, timerId: null };
+        bearingRayPool.push(slot);
+        return slot;
+    }
+
+    const oldest = activeBearingRays[0];
+    releaseActiveBearingRaySlot(oldest);
+    return oldest;
 }
 
 function drawBearingRay(entry) {
-    if (entry.measurements.length === 0) return;
+    if (!layerVisibility.perceived) return;
+    if (!entry || entry.measurements.length === 0) return;
+    const nowMs = Date.now();
+    if (!isFreshObservationReport(entry, nowMs, appConfig.entityStaleSeconds * 1000)) {
+        return;
+    }
 
     const ownshipData = findOwnshipTrackedWithId();
     if (!ownshipData) return;
 
-    const drPos = drPositionCartesian(ownshipData.tracked);
-    if (!drPos) return;
-
-    const enuTransform = Cesium.Transforms.eastNorthUpToFixedFrame(drPos);
+    let drPos = null;
+    let enuTransform = null;
 
     for (const m of entry.measurements) {
         if (m.azimuth == null) continue;
 
         const heading = m.azimuth;
         const pitch = m.elevation ?? 0.0;
-        const nowMs = Date.now();
-        if (!shouldRenderIrBearingRay(heading, pitch, nowMs)) continue;
+        if (!irBearingRayLimiter.allow(heading, pitch, nowMs)) continue;
 
-        const dirEcef = m.reference === 'BODY'
-            ? bodyLosDirectionEcef(heading, pitch, ownshipData.tracked)
-            : enuLosDirectionEcef(heading, pitch, enuTransform);
-        const rayOffset = Cesium.Cartesian3.multiplyByScalar(dirEcef, IR_BEARING_RAY_LENGTH_METERS, new Cesium.Cartesian3());
-        const endPointEcef = Cesium.Cartesian3.add(drPos, rayOffset, new Cesium.Cartesian3());
+        if (!drPos) {
+            drPos = drPositionCartesian(ownshipData.tracked, scratchRayDrPos);
+            if (!drPos) return;
+        }
 
-        const rayEntity = viewer.entities.add({
-            polyline: {
-                positions: [drPos, endPointEcef],
-                width: 1,
-                material: Cesium.Color.LIGHTGRAY.withAlpha(0.35),
-                arcType: Cesium.ArcType.NONE
-            },
-            show: new Cesium.CallbackProperty(() => layerVisibility.perceived, false)
-        });
-        lastIrBearingRay = { azimuth: heading, elevation: pitch, renderedAtMs: nowMs };
+        let dirEcef;
+        if (m.reference === 'BODY') {
+            dirEcef = bodyLosDirectionEcef(heading, pitch, ownshipData.tracked, scratchRayDirEcef);
+        } else {
+            if (!enuTransform) {
+                enuTransform = Cesium.Transforms.eastNorthUpToFixedFrame(
+                    drPos,
+                    Cesium.Ellipsoid.WGS84,
+                    scratchRayEnuTransform,
+                );
+            }
+            dirEcef = enuLosDirectionEcef(heading, pitch, enuTransform, scratchRayDirEcef);
+        }
+        Cesium.Cartesian3.multiplyByScalar(dirEcef, IR_BEARING_RAY_LENGTH_METERS, scratchRayOffset);
+        Cesium.Cartesian3.add(drPos, scratchRayOffset, scratchRayEndPoint);
 
-        setTimeout(() => {
-            viewer.entities.remove(rayEntity);
-        }, 500);
+        const slot = acquireBearingRaySlot();
+        Cesium.Cartesian3.clone(drPos, slot.positions[0]);
+        Cesium.Cartesian3.clone(scratchRayEndPoint, slot.positions[1]);
+        slot.active = true;
+        slot.entity.show = layerVisibility.perceived;
+        slot.timerId = setTimeout(() => {
+            releaseActiveBearingRaySlot(slot);
+        }, appConfig.rayTtlMs);
+        activeBearingRays.push(slot);
     }
 }
 
 function appendUciIrLog(message) {
-    uciIrLogEntries = applyUciIrLogMessage(uciIrLogEntries, message);
-    renderUciIrLog();
-    
+    const nextEntries = applyUciIrLogMessage(uciIrLogEntries, message);
+    if (nextEntries === uciIrLogEntries) return;
+    uciIrLogEntries = nextEntries;
+    scheduleUciIrLogRender();
+
     const lastEntry = uciIrLogEntries[uciIrLogEntries.length - 1];
     if (lastEntry) {
         drawBearingRay(lastEntry);
@@ -644,7 +752,7 @@ function updateSimulationPanel() {
     const packetCountEl = document.getElementById('top-packet-count');
     if (packetCountEl) packetCountEl.textContent = simUiState.packetCount.toLocaleString();
 
-    const isFeedStale = simUiState.lastPacketAt !== null && (Date.now() - simUiState.lastPacketAt > 5000);
+    const isFeedStale = simUiState.lastPacketAt !== null && (Date.now() - simUiState.lastPacketAt > appConfig.entityStaleSeconds * 1000);
 
     if (simUiState.wsState === 'Live' && isFeedStale) {
         updateStatus('Stale');
@@ -785,10 +893,6 @@ function setupHoverInspector() {
     const hoverCard = document.getElementById('map-hover-card');
     if (!hoverCard) return;
 
-    function hideHoverCard() {
-        hoverCard.style.display = 'none';
-    }
-
     function resolvePickedTrackedId(screenPosition, { includeStale = true } = {}) {
         const picked = viewer.scene.pick(screenPosition);
         const pickedEntity = picked?.id;
@@ -887,7 +991,7 @@ function setupHoverInspector() {
         if (pinnedTrackedId) {
             const pinnedTracked = trackedEntities[pinnedTrackedId];
             const pinnedPos = pinnedTracked ? getTrackedScreenPosition(pinnedTracked) : null;
-            if (!pinnedTracked || !pinnedPos) {
+            if (!pinnedTracked || !pinnedTracked.entity?.show || !pinnedPos) {
                 pinnedTrackedId = null;
                 hideHoverCard();
                 return;
@@ -928,7 +1032,7 @@ function setupHoverInspector() {
         if (!pinnedTrackedId || !layerVisibility.simulation) return;
         const pinnedTracked = trackedEntities[pinnedTrackedId];
         const pinnedPos = pinnedTracked ? getTrackedScreenPosition(pinnedTracked) : null;
-        if (!pinnedTracked || !pinnedPos) {
+        if (!pinnedTracked || !pinnedTracked.entity?.show || !pinnedPos) {
             pinnedTrackedId = null;
             hideHoverCard();
             return;
@@ -976,6 +1080,10 @@ const simVisibilityToggle = document.getElementById('sim-visibility-toggle');
 if (simVisibilityToggle) {
     simVisibilityToggle.addEventListener('click', () => {
         layerVisibility.simulation = !layerVisibility.simulation;
+        if (!layerVisibility.simulation) {
+            pinnedTrackedId = null;
+            hideHoverCard();
+        }
         applySimulationVisibilityToAll();
         updateVisibilityToggleLabels();
     });
@@ -985,6 +1093,9 @@ const perceivedVisibilityToggle = document.getElementById('perceived-visibility-
 if (perceivedVisibilityToggle) {
     perceivedVisibilityToggle.addEventListener('click', () => {
         layerVisibility.perceived = !layerVisibility.perceived;
+        if (!layerVisibility.perceived) {
+            clearAllActiveBearingRays();
+        }
         updateVisibilityToggleLabels();
     });
 }
@@ -1006,6 +1117,15 @@ setInterval(() => {
     updateMissionTime();
     refreshTrackPresentation();
     updateSimulationPanel();
+    const expiredUciState = expireStaleUciHealthState(
+        uciUiState,
+        Date.now(),
+        appConfig.uciHealthStaleSeconds * 1000,
+    );
+    if (expiredUciState !== uciUiState) {
+        uciUiState = expiredUciState;
+        renderUciHealthUi();
+    }
 }, 1000);
 updateMissionTime();
 updateSimulationPanel();
@@ -1044,7 +1164,9 @@ function applyEntityPacket(packet) {
                 removeRfPulses(tracked, viewer);
                 if (pinnedTrackedId === p.id) {
                     pinnedTrackedId = null;
+                    hideHoverCard();
                 }
+                hiddenEntityIds.delete(p.id);
                 delete trackedEntities[p.id];
                 entitiesChanged = true;
             }
@@ -1239,9 +1361,9 @@ function applyEntityPacket(packet) {
                         maximumClock: Cesium.Math.TWO_PI,
                         minimumCone: 0,
                         maximumCone: Cesium.Math.PI_OVER_TWO, // upper hemisphere only
-                        material: Cesium.Color.YELLOW.withAlpha(0.08),
+                        material: DOME_COLOR,
                         outline: true,
-                        outlineColor: new Cesium.ConstantProperty(Cesium.Color.YELLOW.withAlpha(0.3)),
+                        outlineColor: new Cesium.ConstantProperty(DOME_OUTLINE_COLOR),
                         outlineWidth: 1,
                         slicePartitions: 24,
                         stackPartitions: 12,
@@ -1448,9 +1570,9 @@ function applyEntityPacket(packet) {
                         maximumClock: Cesium.Math.TWO_PI,
                         minimumCone: 0,
                         maximumCone: Cesium.Math.PI_OVER_TWO,
-                        material: Cesium.Color.YELLOW.withAlpha(0.08),
+                        material: DOME_COLOR,
                         outline: true,
-                        outlineColor: new Cesium.ConstantProperty(Cesium.Color.YELLOW.withAlpha(0.3)),
+                        outlineColor: new Cesium.ConstantProperty(DOME_OUTLINE_COLOR),
                         outlineWidth: 1,
                         slicePartitions: 24,
                         stackPartitions: 12,

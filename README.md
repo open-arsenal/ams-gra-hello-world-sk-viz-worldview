@@ -23,13 +23,13 @@
 - Real-time DIS track visualization from Graupel CZML streams
 - Multiplexed UCI message rendering (health, alerts, and perception) via an OMS Language Agnostic CAL
 - Dead-reckoning based interpolation for smooth movement
-- Optional offline maps: `world.pmtiles` (about 4 MB) by default, with full-resolution Protomaps `v4.pmtiles` also supported
+- Bundled offline default basemap (`world.pmtiles`, about 4 MB country-level zooms 0–6) seeded automatically at startup, with optional high-resolution Protomaps `v4.pmtiles` support
 - Runtime configuration via `WORLDVIEW_*` environment variables
 
 ## Prerequisites
 
 - Podman and podman-compose (or Docker with Docker Compose)
-- Git and curl or a manual download
+- Git (and `curl` only if downloading optional high-resolution Protomaps archives)
 - Make (for running standard targets)
 
 The examples use Podman. With Docker, replace `podman` with `docker` and
@@ -41,47 +41,40 @@ The examples use Podman. With Docker, replace `podman` with `docker` and
 git clone https://gitlab.com/open-arsenal/ams-gra/hello-world-sk/viz/worldview.git
 cd worldview
 cp env.example .env
-mkdir -p tiledata
 ```
 
-Maps are optional: the grid and live entities work without a map archive. Map
-archives are not included in images or downloaded at startup. Choose one of the
-three options below, then start Worldview under [Basic Usage](#basic-usage).
-Run these commands from the repository root. If you already have the selected
-archive, place it in `tiledata/` and skip its download commands.
+The default country-level basemap (`world.pmtiles`, about 4 MB) is baked into the
+Worldview container image and seeded automatically into `./tiledata/world.pmtiles`
+at container startup — **no manual map download is required for default operation**.
+Proceed directly to [Basic Usage](#basic-usage), or optionally configure one of the
+high-resolution Protomaps `v4.pmtiles` archives below.
 
-### 1. MapLibre `world.pmtiles` (default)
+### 1. MapLibre `world.pmtiles` (default — bundled)
 
-A small country-level world map, about **4 MB**, with country labels but no street
-detail. Zooming closer does not add geographic detail.
+A small country-level world map, about **4 MB**, with country labels and coastlines
+(zooms 0–6) but no street detail. Packaged in the container image and seeded into
+`tiledata/world.pmtiles` automatically at startup.
 
-Download the latest `world.pmtiles` file: [demotiles.maplibre.org/pmtiles/vector/world.pmtiles](https://demotiles.maplibre.org/pmtiles/vector/world.pmtiles).
-
-```bash
-test ! -e tiledata/world.pmtiles &&
-  curl -fL --create-dirs -o tiledata/world.pmtiles \
-    https://demotiles.maplibre.org/pmtiles/vector/world.pmtiles
-```
-
-Keep these default values in `.env`:
+Default values in `.env`:
 
 ```env
 WORLDVIEW_MAP_STYLE=world.json
 WORLDVIEW_MAP_FILE=/tiledata/world.pmtiles
 ```
 
-### 2. Protomaps `v4.pmtiles`: full worldwide archive
+### 2. Optional: Protomaps `v4.pmtiles` full worldwide archive
 
 Use the full-resolution Protomaps `v4.pmtiles` archive unchanged for worldwide
 roads, water features, and city labels. It is about **138 GB**, so allow enough disk space and download time. The archive contains zooms
 0–15; Worldview currently renders through zoom 14.
 
-Download the latest Protomaps `v4.pmtiles` file: [latest.protomaps.com/v4.pmtiles](https://latest.protomaps.com/v4.pmtiles).
+Download the latest Protomaps `v4.pmtiles` file ([latest.protomaps.com/v4.pmtiles](https://latest.protomaps.com/v4.pmtiles)) using `curl` with automatic retry and byte-range resume (`-C -`):
 
 ```bash
 V4_URL='https://latest.protomaps.com/v4.pmtiles'
 test ! -e tiledata/v4.pmtiles &&
-  curl -fL --create-dirs -o tiledata/v4.pmtiles.download "$V4_URL" &&
+  curl -fL -C - --retry 10 --retry-delay 5 --retry-connrefused \
+    --create-dirs -o tiledata/v4.pmtiles.download "$V4_URL" &&
   mv tiledata/v4.pmtiles.download tiledata/v4.pmtiles
 ```
 
@@ -92,7 +85,7 @@ WORLDVIEW_MAP_STYLE=v4.json
 WORLDVIEW_MAP_FILE=/tiledata/v4.pmtiles
 ```
 
-### 3. Protomaps `v4.pmtiles`: Kitty Hawk extract
+### 3. Optional: Protomaps `v4.pmtiles` Kitty Hawk extract
 
 Keep the detail from Protomaps `v4.pmtiles` around Kitty Hawk, North Carolina,
 without downloading the entire worldwide archive. This extracts zooms 0–14
@@ -109,7 +102,7 @@ First estimate the transfer and output size with a dry run:
 ```bash
 V4_SOURCE='https://latest.protomaps.com/v4.pmtiles'
 test ! -e tiledata/v4-kitty-hawk.pmtiles &&
-  podman run --rm -v "$PWD/tiledata:/tiledata:Z" \
+  podman run --rm -v "$PWD/tiledata:/tiledata:z" \
     docker.io/protomaps/go-pmtiles:v1.30.1 extract \
     "$V4_SOURCE" /tiledata/v4-kitty-hawk.pmtiles \
     --bbox=-79.2380,33.1135,-72.0972,38.9151 --minzoom=0 --maxzoom=14 --dry-run
@@ -126,11 +119,16 @@ WORLDVIEW_MAP_FILE=/tiledata/v4-kitty-hawk.pmtiles
 
 ## Configuration
 
-Keep the map settings for your chosen option. Other `WORLDVIEW_*` settings also
-go in `.env`, including the Graupel WebSocket address:
+Keep the map settings for your chosen option. By default, the browser connects to
+same-origin `/ws` (`ws://localhost:21500/ws`), which Worldview's Nginx container
+reverse-proxies to Graupel on port `21400`. You can optionally override the Nginx
+upstream or browser WebSocket URL in `.env`:
 
 ```env
-WORLDVIEW_WS_URL=ws://localhost:21400
+# Optional Nginx upstream override (default discovers host.containers.internal:21400 or 169.254.1.2:21400)
+# GRAUPEL_UPSTREAM=host.containers.internal:21400
+# Optional direct browser WebSocket URL override
+# WORLDVIEW_WS_URL=ws://localhost:21400
 ```
 
 See [docs/configuration.md](docs/configuration.md) for the full reference.
@@ -171,9 +169,11 @@ Open in VS Code Dev Containers or any OCI-compliant devcontainer CLI (`.devconta
 
 ## Basic Usage
 
-The default Compose file runs published images. Its optional tileserver mounts
-host `./tiledata` at container `/tiledata`. An absent archive may make the
-tileserver unhealthy, but does not block the client or live feed.
+The default Compose file runs published images. The client and tileserver mount
+host `./tiledata` at container `/tiledata`, and the client automatically seeds
+the bundled `world.pmtiles` basemap on startup when not already present. An
+absent custom archive may make the tileserver unhealthy, but does not block the
+client or live feed.
 
 If you are pulling pre-built images from a registry, ensure you are logged in first (replace `registry.gitlab.com` with your actual registry):
 
@@ -203,15 +203,16 @@ For custom map filenames or remote tile servers, see [configuration](docs/config
 ### Endpoints
 
 - Viewer: `http://localhost:21500`
+- Viewer WebSocket proxy (same-origin default): `ws://localhost:21500/ws`
 - Tileserver: `http://localhost:21501`
-- Graupel WebSocket (expected): `ws://localhost:21400`
+- Graupel WebSocket (upstream): `ws://localhost:21400`
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    G[Graupel] -->|WebSocket :21400| B[Browser]
-    B -->|HTTP :21500| W[Worldview Client]
+    G[Graupel :21400] -->|WebSocket /ws proxy| W[Worldview Client :21500]
+    B[Browser] <-->|HTTP + WebSocket /ws :21500| W
     B -->|HTTP :21501| T[Tileserver]
 ```
 
@@ -229,7 +230,7 @@ The generated HTML documentation will be placed in `docs/api/`.
 
 ## Contributing
 
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for the full development workflow, build, test, MR requirements, and release process.
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for the local verification workflow, code style guidelines, and merge request requirements.
 
 Additional references:
 - [Contracts](docs/contracts.md)
@@ -238,4 +239,4 @@ Additional references:
 
 Worldview is licensed under the Apache License 2.0. See the [LICENSE](LICENSE) and [INTENT.md](INTENT.md) files for details.
 
-Third-party npm package licenses are audited in CI via `license-checker`. The generated `THIRD_PARTY_LICENSES.html` is produced as a CI artifact and included in release bundles; it is not committed to this repository. Non-npm dependencies ([go-pmtiles](https://github.com/protomaps/go-pmtiles), [OpenMapTiles fonts](https://github.com/openmaptiles/fonts), and the [MapLibre World style](LICENSES/maplibre-demotiles/README.md)) are tracked in `LICENSES/` with their license text and provenance.
+Third-party npm package licenses are audited in CI via `license-checker`. The generated `THIRD_PARTY_LICENSES.html` is produced as a CI artifact and included in release bundles; it is not committed to this repository. Non-npm dependencies ([go-pmtiles](https://github.com/protomaps/go-pmtiles), [OpenMapTiles fonts](https://github.com/openmaptiles/fonts), and the [MapLibre World style and basemap archive](LICENSES/maplibre-demotiles/README.md)) are tracked in `LICENSES/` with their license text and provenance.

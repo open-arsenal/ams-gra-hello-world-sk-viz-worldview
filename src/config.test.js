@@ -14,7 +14,7 @@ afterEach(() => {
 describe('config defaults', () => {
   it('derives hostname-based defaults for HTTP origins', () => {
     const defaults = defaultAppConfig('demo-host', 'http:');
-    expect(defaults.wsUrl).toBe('ws://demo-host:21400');
+    expect(defaults.wsUrl).toBe('ws://demo-host/ws');
     expect(defaults.tileUrlTemplate).toBe('http://demo-host:21501/world/{z}/{x}/{y}.mvt');
     expect(defaults.glyphUrlTemplate).toBe('http://demo-host:21500/fonts/{fontstack}/{range}.pbf');
     expect(defaults.ownshipDisEntityId).toBe(1);
@@ -24,12 +24,25 @@ describe('config defaults', () => {
 
   it('derives hostname-based defaults for HTTPS origins', () => {
     const defaults = defaultAppConfig('secure-host', 'https:');
-    expect(defaults.wsUrl).toBe('wss://secure-host:21400');
+    expect(defaults.wsUrl).toBe('wss://secure-host/ws');
     expect(defaults.tileUrlTemplate).toBe('https://secure-host:21501/world/{z}/{x}/{y}.mvt');
     expect(defaults.glyphUrlTemplate).toBe('https://secure-host:21500/fonts/{fontstack}/{range}.pbf');
     expect(defaults.ownshipDisEntityId).toBe(1);
     expect(defaults.simCenterLat).toBeTypeOf('number');
     expect(defaults.simCenterLon).toBeTypeOf('number');
+  });
+
+  it('preserves origin port in same-origin /ws WebSocket defaults', () => {
+    const httpDefaults = defaultAppConfig('demo-host', 'http:', 'demo-host:21500');
+    expect(httpDefaults.wsUrl).toBe('ws://demo-host:21500/ws');
+
+    const httpsConfig = resolveAppConfig({
+      runtimeConfig: {},
+      hostname: 'secure-host',
+      host: 'secure-host:8443',
+      protocol: 'https:',
+    });
+    expect(httpsConfig.wsUrl).toBe('wss://secure-host:8443/ws');
   });
 
   it('uses built-in defaults when no overrides exist', () => {
@@ -47,6 +60,10 @@ describe('config defaults', () => {
     expect(config.ownshipDisEntityId).toBe(expected.ownshipDisEntityId);
     expect(config.simCenterLat).toBe(expected.simCenterLat);
     expect(config.simCenterLon).toBe(expected.simCenterLon);
+    expect(config.entityStaleSeconds).toBe(5);
+    expect(config.entityReapSeconds).toBe(30);
+    expect(config.rayTtlMs).toBe(500);
+    expect(config.uciHealthStaleSeconds).toBe(15);
   });
 
   it('uses secure built-in defaults when origin protocol is HTTPS', () => {
@@ -103,6 +120,33 @@ describe('config override precedence', () => {
     expect(emptyConfig.missionName).toBeNull();
     expect(unsetConfig.missionName).toBeNull();
   });
+
+  it('applies custom stale, reap, ray TTL, and UCI health staleness timeouts and enforces reap > stale', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const customConfig = resolveAppConfig({
+      runtimeConfig: {
+        WORLDVIEW_ENTITY_STALE_SECONDS: '8',
+        WORLDVIEW_ENTITY_REAP_SECONDS: '45',
+        WORLDVIEW_RAY_TTL_MS: '750',
+        WORLDVIEW_UCI_HEALTH_STALE_SECONDS: '20',
+      },
+    });
+    expect(customConfig.entityStaleSeconds).toBe(8);
+    expect(customConfig.entityReapSeconds).toBe(45);
+    expect(customConfig.rayTtlMs).toBe(750);
+    expect(customConfig.uciHealthStaleSeconds).toBe(20);
+    expect(warnSpy).not.toHaveBeenCalled();
+
+    const invertedConfig = resolveAppConfig({
+      runtimeConfig: {
+        WORLDVIEW_ENTITY_STALE_SECONDS: '40',
+        WORLDVIEW_ENTITY_REAP_SECONDS: '30',
+      },
+    });
+    expect(invertedConfig.entityStaleSeconds).toBe(40);
+    expect(invertedConfig.entityReapSeconds).toBe(41);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('config validation fallback', () => {
@@ -135,7 +179,7 @@ describe('config validation fallback', () => {
       hostname: 'demo',
     });
 
-    expect(config.wsUrl).toBe('ws://demo:21400');
+    expect(config.wsUrl).toBe('ws://demo/ws');
     expect(config.tileUrlTemplate).toBe('http://demo:21501/world/{z}/{x}/{y}.mvt');
     expect(config.glyphUrlTemplate).toBe('http://demo:21500/fonts/{fontstack}/{range}.pbf');
   });

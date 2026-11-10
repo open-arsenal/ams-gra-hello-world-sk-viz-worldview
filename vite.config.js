@@ -3,6 +3,12 @@ import { viteStaticCopy } from 'vite-plugin-static-copy';
 
 const cesiumSource = 'node_modules/cesium/Build/Cesium';
 const cesiumBaseUrl = 'cesiumStatic';
+const graupelUpstream = (process.env.GRAUPEL_UPSTREAM || '').trim();
+const wsProxyTarget = graupelUpstream
+  ? (/^(?:https?|wss?):\/\//i.test(graupelUpstream)
+      ? graupelUpstream.replace(/^ws/i, 'http').replace(/\/.*$/, '')
+      : `http://${graupelUpstream.replace(/\/.*$/, '')}${graupelUpstream.includes(':') ? '' : ':21400'}`)
+  : 'http://localhost:21400';
 
 // https://vitejs.dev/config/
 export default defineConfig({
@@ -30,5 +36,11 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 21500,
     allowedHosts: true,
+    proxy: {
+      '/ws': {
+        target: wsProxyTarget,
+        ws: true,
+      },
+    },
   },
 });

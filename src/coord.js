@@ -43,12 +43,12 @@ export function bodyLosDirectionEcef(azimuth, elevation, tracked, result = new C
     return Cesium.Cartesian3.normalize(result, result);
 }
 
+const scratchDirEnu = new Cesium.Cartesian3();
+
 export function enuLosDirectionEcef(azimuth, elevation, enuTransform, result = new Cesium.Cartesian3()) {
-    const dirEnu = new Cesium.Cartesian3(
-        Math.sin(azimuth) * Math.cos(elevation),
-        Math.cos(azimuth) * Math.cos(elevation),
-        Math.sin(elevation)
-    );
-    Cesium.Matrix4.multiplyByPointAsVector(enuTransform, dirEnu, result);
+    scratchDirEnu.x = Math.sin(azimuth) * Math.cos(elevation);
+    scratchDirEnu.y = Math.cos(azimuth) * Math.cos(elevation);
+    scratchDirEnu.z = Math.sin(elevation);
+    Cesium.Matrix4.multiplyByPointAsVector(enuTransform, scratchDirEnu, result);
     return Cesium.Cartesian3.normalize(result, result);
 }

@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Cesium from 'cesium';
 
-import { ecefSpeedKts, ecefToGeodetic } from './coord.js';
+import {
+  bodyLosDirectionEcef,
+  ecefSpeedKts,
+  ecefToGeodetic,
+  enuLosDirectionEcef,
+} from './coord.js';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -32,5 +37,24 @@ describe('coordinate helpers', () => {
     expect(ecefSpeedKts(0, 0, 0)).toBe(0);
     expect(ecefSpeedKts(1, 0, 0)).toBeCloseTo(1.943844, 6);
     expect(ecefSpeedKts(100, 0, 0)).toBeCloseTo(194.3844, 6);
+  });
+
+  it('computes normalized body and ENU LOS directions in ECEF using optional scratch vectors', () => {
+    const scratch = new Cesium.Cartesian3();
+    const bodyDir = bodyLosDirectionEcef(0.0, 0.0, { psiRad: 0.0, thetaRad: 0.0, phiRad: 0.0 }, scratch);
+    expect(bodyDir).toBe(scratch);
+    expect(bodyDir.x).toBeCloseTo(1.0, 6);
+    expect(bodyDir.y).toBeCloseTo(0.0, 6);
+    expect(bodyDir.z).toBeCloseTo(0.0, 6);
+
+    const origin = Cesium.Cartesian3.fromDegrees(0.0, 0.0, 0.0);
+    const enuTransform = Cesium.Transforms.eastNorthUpToFixedFrame(origin);
+    const enuScratch = new Cesium.Cartesian3();
+    // Azimuth 0 (North), elevation 0 -> points along +Z in ECEF at (lat=0, lon=0)
+    const enuDir = enuLosDirectionEcef(0.0, 0.0, enuTransform, enuScratch);
+    expect(enuDir).toBe(enuScratch);
+    expect(enuDir.x).toBeCloseTo(0.0, 6);
+    expect(enuDir.y).toBeCloseTo(0.0, 6);
+    expect(enuDir.z).toBeCloseTo(1.0, 6);
   });
 });
