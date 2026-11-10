@@ -33,12 +33,22 @@ overridden at container startup via `WORLDVIEW_*` environment variables.
 **Rationale:** Allows the same container image to be deployed to different
 environments without rebuilding.
 
-## Protocol-aware default schemes
+## Protocol-aware default schemes and same-origin `/ws` proxy
 
 When runtime config is unset, the client derives WebSocket and HTTP schemes from
-the page protocol (`http:` → `ws/http`, `https:` → `wss/https`).
+the page protocol (`http:` → `ws/http`, `https:` → `wss/https`) and defaults its
+WebSocket URL to same-origin `/ws` (`<ws/wss>://<location.host>/ws`). Worldview's
+Nginx container reverse-proxies `/ws` to Graupel on port `21400`, resolving the
+upstream target via `GRAUPEL_UPSTREAM`, `host.containers.internal:21400`, or
+`169.254.1.2:21400`.
 
-**Rationale:** Prevents mixed-content browser errors when deployed behind HTTPS.
+**Rationale:** Prevents mixed-content browser errors when deployed behind HTTPS,
+allows host browsers on VM-backed container runtimes (such as Windows Subsystem
+for Linux 2 and macOS Podman Machine) to stream Graupel telemetry over
+Worldview's published port `21500` when host-networked port `21400` is not
+forwarded to the host, and preserves a single-origin authentication boundary
+behind authenticated reverse proxies (such as Google Identity-Aware Proxy)
+without hardcoded hostnames.
 
 ## Convergence smoothing
 
@@ -56,10 +66,11 @@ Half-dome overlays are rendered only for neutral DIS radio emitters
 The compose tileserver service pins `docker.io/protomaps/go-pmtiles:v1.30.1`
 (tag-only, no digest) to reduce drift while keeping upgrades straightforward.
 
-## Font artifact integrity
+## Font and default basemap artifact integrity
 
-The frontend Containerfile verifies the OpenMapTiles fonts archive with a
-hardcoded SHA256 checksum before extraction. Builds fail closed on mismatch.
+The frontend Containerfile verifies both the OpenMapTiles fonts archive and the
+default MapLibre `world.pmtiles` basemap archive with hardcoded SHA256 checksums.
+Builds fail closed on mismatch.
 
 ## Graupel WebSocket multiplexing
 
@@ -99,9 +110,11 @@ Maps are optional. The viewer and live feed work without map data.
 
 ## Separate map styles and tile data
 
-Style JSON files are bundled with Worldview and define map appearance; tile data
-is supplied separately. Styles and tiles are selected independently, but their
-source layers must match. Changing the style does not select or download tile
-data.
+Style JSON files and the default country-level `world.pmtiles` archive (zooms 0–6)
+are bundled with Worldview (`world.pmtiles` is seeded automatically into
+`/tiledata/world.pmtiles` at container startup), while optional high-resolution
+Protomaps `v4.pmtiles` archives are supplied separately. Styles and tiles are
+selected independently, but their source layers must match. Changing the style
+does not select or download tile data.
 
 See [Configuration](configuration.md#optional-map-selection) for map settings.

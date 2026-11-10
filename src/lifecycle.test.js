@@ -31,6 +31,15 @@ describe('lifecycle helpers', () => {
     expect(isTrackReapable(10, 10 + ENTITY_REAP_AFTER_SECONDS)).toBe(true);
   });
 
+  it('supports custom stale and reap thresholds', () => {
+    expect(isTrackStale(10, 17.9, 8)).toBe(false);
+    expect(isTrackStale(10, 18.0, 8)).toBe(true);
+    expect(trackStatusLabel(10, 17.9, 8)).toBe('Live');
+    expect(trackStatusLabel(10, 18.0, 8)).toBe('Stale');
+    expect(isTrackReapable(10, 54.9, 45)).toBe(false);
+    expect(isTrackReapable(10, 55.0, 45)).toBe(true);
+  });
+
   it('reap threshold is strictly longer than stale threshold', () => {
     expect(ENTITY_REAP_AFTER_SECONDS).toBeGreaterThan(ENTITY_STALE_AFTER_SECONDS);
   });

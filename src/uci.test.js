@@ -11,8 +11,12 @@ import {
     UCI_HEALTH_LEVELS,
     applyUciEwLogMessage,
     applyUciHealthMessage,
+    applyUciIrLogMessage,
     classifyGraupelPayload,
+    createIrBearingRayLimiter,
     createOfflineUciHealthState,
+    expireStaleUciHealthState,
+    isFreshObservationReport,
     isRecognizedUciRoot,
     parseNavigationReportWaypoint,
     parseOperatorNotificationAlert,
@@ -639,6 +643,71 @@ describe('UCI health state updates', () => {
             healthLevel: UCI_HEALTH_LEVELS.RED,
         });
     });
+
+    it('transitions platform, subsystem, and service health rows to Stale when producers stop reporting', () => {
+        const config = {
+            derivedUciMappings: {
+                platformSystemId: '550e8400-e29b-41d4-a716-446655440000',
+            },
+        };
+        const sysMsg = loadFixture('SystemStatus.json').SystemStatus;
+        const subMsg = loadFixture('SubsystemStatus.json').SubsystemStatus;
+        subMsg.MessageData.SubsystemID.UUID = 'sub-1';
+        subMsg.MessageData.SubsystemState = 'OPERATE';
+        const svcMsg = {
+            MessageData: {
+                ServiceID: { UUID: 'svc-1', DescriptiveLabel: 'IRST' },
+                ServiceState: 'OPERATE',
+            },
+        };
+
+        let state = createOfflineUciHealthState();
+        state = applyUciHealthMessage(state, 'SystemStatus', sysMsg, config, 1_000);
+        state = applyUciHealthMessage(state, 'SubsystemStatus', subMsg, config, 1_000);
+        state = applyUciHealthMessage(state, 'ServiceStatus', svcMsg, config, 5_000);
+
+        // At t = 15_999ms (before 15_000ms threshold for t=1_000ms), nothing is stale
+        const beforeExpiry = expireStaleUciHealthState(state, 15_999, 15_000);
+        expect(beforeExpiry).toBe(state);
+
+        // At t = 16_000ms, platform and sub-1 expire to Stale while svc-1 (t=5_000ms) remains fresh
+        const partialExpiry = expireStaleUciHealthState(state, 16_000, 15_000);
+        expect(partialExpiry.platform).toMatchObject({
+            state: 'STALE',
+            stateLabel: 'Stale',
+            healthLevel: UCI_HEALTH_LEVELS.UNKNOWN,
+        });
+        expect(partialExpiry.subsystems.get('sub-1')).toMatchObject({
+            state: 'STALE',
+            stateLabel: 'Stale',
+            healthLevel: UCI_HEALTH_LEVELS.UNKNOWN,
+        });
+        expect(partialExpiry.services.get('svc-1')).toMatchObject({
+            state: 'OPERATE',
+            stateLabel: 'Operate',
+            healthLevel: UCI_HEALTH_LEVELS.GREEN,
+        });
+
+        // At t = 20_000ms, svc-1 also expires to Stale
+        const fullExpiry = expireStaleUciHealthState(partialExpiry, 20_000, 15_000);
+        expect(fullExpiry.services.get('svc-1')).toMatchObject({
+            state: 'STALE',
+            stateLabel: 'Stale',
+            healthLevel: UCI_HEALTH_LEVELS.UNKNOWN,
+        });
+
+        // Subsequent tick with no new expirations returns the same state reference
+        expect(expireStaleUciHealthState(fullExpiry, 21_000, 15_000)).toBe(fullExpiry);
+
+        // Subsequent status messages restore live health state and refresh timestamps
+        const recovered = applyUciHealthMessage(fullExpiry, 'ServiceStatus', svcMsg, config, 22_000);
+        expect(recovered.services.get('svc-1')).toMatchObject({
+            state: 'OPERATE',
+            stateLabel: 'Operate',
+            healthLevel: UCI_HEALTH_LEVELS.GREEN,
+        });
+        expect(expireStaleUciHealthState(recovered, 30_000, 15_000)).toBe(recovered);
+    });
 });
 
 describe('UCI ObservationMeasurementReport IR log parsing', () => {
@@ -682,5 +751,104 @@ describe('UCI ObservationMeasurementReport IR log parsing', () => {
             primaryText: 'IR Detection report-1',
             detailText: 'Sensor sensor-1 • 1 measurement • Time 2026-01-01T00:00:00Z • Az 90.0° / El 10.0°',
         });
+    });
+
+    it('deduplicates replayed SignalReport and ObservationMeasurementReport entries by reportId without reordering', () => {
+        const sigMsgA = loadFixture('SignalReport.json').SignalReport;
+        sigMsgA.MessageData.SignalReportID.UUID = 'dup-sig-1';
+        const sigMsgB = loadFixture('SignalReport.json').SignalReport;
+        sigMsgB.MessageData.SignalReportID.UUID = 'dup-sig-2';
+        let ewEntries = applyUciEwLogMessage([], sigMsgA);
+        ewEntries = applyUciEwLogMessage(ewEntries, sigMsgB);
+        const ewAfterDuplicate = applyUciEwLogMessage(ewEntries, sigMsgA);
+        expect(ewAfterDuplicate).toBe(ewEntries);
+        expect(ewAfterDuplicate.map((e) => e.reportId)).toEqual(['dup-sig-1', 'dup-sig-2']);
+
+        const obsMsgA = loadFixture('ObservationMeasurementReport.json').ObservationMeasurementReport;
+        obsMsgA.MessageData.ObservationMeasurementReportID.UUID = 'dup-obs-1';
+        const obsMsgB = loadFixture('ObservationMeasurementReport.json').ObservationMeasurementReport;
+        obsMsgB.MessageData.ObservationMeasurementReportID.UUID = 'dup-obs-2';
+        let irEntries = applyUciIrLogMessage([], obsMsgA);
+        irEntries = applyUciIrLogMessage(irEntries, obsMsgB);
+        const irAfterDuplicate = applyUciIrLogMessage(irEntries, obsMsgA);
+        expect(irAfterDuplicate).toBe(irEntries);
+        expect(irAfterDuplicate.map((e) => e.reportId)).toEqual(['dup-obs-1', 'dup-obs-2']);
+    });
+
+    it('distinguishes fresh live ObservationMeasurementReports from stale historical replays', () => {
+        const nowMs = Date.parse('2026-10-18T16:21:30Z');
+        const liveEntry = {
+            timestamp: '2026-10-18T16:21:28Z',
+            measurements: [{ azimuth: 0.1, elevation: 0.0 }],
+        };
+        const staleReplayEntry = {
+            timestamp: '2026-10-18T16:21:20Z',
+            measurements: [{ azimuth: 0.1, elevation: 0.0 }],
+        };
+
+        expect(isFreshObservationReport(liveEntry, nowMs, 5000)).toBe(true);
+        expect(isFreshObservationReport(staleReplayEntry, nowMs, 5000)).toBe(false);
+        expect(isFreshObservationReport({ measurements: [{ azimuth: 0.1 }] }, nowMs, 5000)).toBe(true);
+        expect(isFreshObservationReport({ timestamp: 'not-a-date', measurements: [{ azimuth: 0.1 }] }, nowMs, 5000)).toBe(true);
+        expect(isFreshObservationReport(liveEntry, nowMs, -1)).toBe(true);
+        expect(isFreshObservationReport({ measurements: [] }, nowMs, 5000)).toBe(false);
+    });
+
+    it('enforces per-sector rate throttling, wrap-around equivalence, LRU eviction, and global burst caps', () => {
+        const limiter = createIrBearingRayLimiter({
+            minIntervalMs: 1000,
+            minAngleRad: (0.25 * Math.PI) / 180.0,
+            maxRaysPerInterval: 3,
+        });
+
+        expect(limiter.allow(Number.NaN, 0.0, 1000)).toBe(false);
+
+        // Two alternating targets at 0.0 rad and 0.5 rad cannot bypass per-sector 1000ms cooldown
+        expect(limiter.allow(0.0, 0.0, 1000)).toBe(true);
+        expect(limiter.allow(0.5, 0.0, 1010)).toBe(true);
+        expect(limiter.allow(0.0, 0.0, 1020)).toBe(false);
+        expect(limiter.allow(2.0 * Math.PI - 0.0001, 0.0, 1025)).toBe(false);
+        expect(limiter.allow(0.5, 0.0, 1030)).toBe(false);
+
+        // A third distinct bearing near +pi is allowed, while -pi maps to the same sector and is throttled
+        expect(limiter.allow(Math.PI - 0.0001, 0.0, 1040)).toBe(true);
+        expect(limiter.allow(-Math.PI + 0.0001, 0.0, 1045)).toBe(false);
+
+        // A fourth distinct bearing within the same 1000ms window hits maxRaysPerInterval=3
+        expect(limiter.allow(1.5, 0.0, 1050)).toBe(false);
+
+        // After 1000ms elapses, the window and sector cooldowns allow rendering again
+        expect(limiter.allow(0.0, 0.0, 2001)).toBe(true);
+
+        // Reset clears sector and window state immediately
+        limiter.reset();
+        expect(limiter.allow(0.0, 0.0, 2002)).toBe(true);
+
+        // Refreshing sector 0 moves it to the end of the 256-sector map so it is not evicted first
+        const lruLimiter = createIrBearingRayLimiter({
+            minIntervalMs: 1000,
+            minAngleRad: 0.01,
+            maxRaysPerInterval: 1000,
+        });
+        expect(lruLimiter.allow(0.0, 0.0, 1000)).toBe(true);
+        expect(lruLimiter.allow(0.01, 0.0, 1000)).toBe(true);
+        // Refresh sector 0.0 after cooldown expires at t=2000
+        expect(lruLimiter.allow(0.0, 0.0, 2000)).toBe(true);
+        // Insert 255 additional distinct elevation sectors at t=2010 (total 257 sectors -> evicts 0.01, keeps 0.0)
+        for (let i = 1; i <= 255; i += 1) {
+            expect(lruLimiter.allow(0.0, i * 0.01, 2010)).toBe(true);
+        }
+        // Sector 0.0 was refreshed at t=2000 so it remains throttled at t=2500
+        expect(lruLimiter.allow(0.0, 0.0, 2500)).toBe(false);
+
+        // Invalid/non-positive options fall back to safe defaults
+        const fallbackLimiter = createIrBearingRayLimiter({
+            minIntervalMs: -50,
+            minAngleRad: 0,
+            maxRaysPerInterval: 0,
+        });
+        expect(fallbackLimiter.allow(0.0, 0.0, 1000)).toBe(true);
+        expect(fallbackLimiter.allow(0.0, 0.0, 1500)).toBe(false);
+        expect(fallbackLimiter.allow(0.0, 0.0, 2001)).toBe(true);
     });
 });

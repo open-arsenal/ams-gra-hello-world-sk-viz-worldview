@@ -9,7 +9,9 @@ This document defines interfaces crossing the Worldview process boundary.
 - **Direction:** Input
 - **External party:** Graupel (upstream CZML and UCI stream producer)
 - **Transport:** WebSocket over TCP
-- **Default endpoint:** `ws://<host>:21400`
+- **Default browser endpoint:** `ws://<location.host>/ws` (or `wss://<location.host>/ws` on HTTPS origins), reverse-proxied by Worldview's Nginx container to Graupel on port `21400`
+- **Default Nginx upstream:** `http://host.containers.internal:21400` (when `host.containers.internal` resolves) or `http://169.254.1.2:21400` (overridable via `GRAUPEL_UPSTREAM`)
+- **Direct browser override:** Set `WORLDVIEW_WS_URL` (for example `ws://<host>:21400`) to connect the browser directly to an explicit WebSocket endpoint
 - **Payload:** JSON CZML packet object, array of CZML packet objects, or a
   root-wrapped UCI message object in OMS LA CAL JSON format
 
@@ -134,7 +136,7 @@ serialized with schema element names:
 
 Operator notification popups remain visible for approximately five seconds,
 with at most three visible at a time. RF signal report logs and IR detection logs retain the latest 100
-entries and auto-scroll to the newest entry. IR detection bearing lines render on the map and fade after five seconds.
+entries and auto-scroll to the newest entry. IR detection bearing lines render on the map and expire after `WORLDVIEW_RAY_TTL_MS` (`500` ms by default).
 
 #### Supported Dead Reckoning Models
 
@@ -182,6 +184,8 @@ DR model, velocity, acceleration, orientation, type metadata, appearance).
 
 - `delete: true` removes the matching entity and associated artifacts (trail,
   dome, RF pulse overlays).
+- Tracks without updates transition to `Stale` after `WORLDVIEW_ENTITY_STALE_SECONDS` (`5` s by default).
+- Tracks remain on the map until `WORLDVIEW_ENTITY_REAP_SECONDS` (`30` s by default), when Worldview removes them client-side.
 
 #### Reliability and reconnect behavior
 
@@ -189,8 +193,10 @@ DR model, velocity, acceleration, orientation, type metadata, appearance).
   guarantee from Worldview).
 - On close/error, Worldview attempts reconnect every 2000 ms.
 - Worldview avoids concurrent duplicate connection attempts.
-- UCI platform and subsystem health UI resets to offline/unknown when the
-  WebSocket disconnects before reconnecting.
+- UCI platform, subsystem, and service health rows transition to `Stale` after
+  `WORLDVIEW_UCI_HEALTH_STALE_SECONDS` (`15` s by default) without a status update.
+- UCI health UI resets to offline/unknown when the WebSocket disconnects before
+  reconnecting.
 
 #### Security assumptions
 
@@ -223,8 +229,8 @@ It does not inspect the tiles or test whether the map and labels display correct
 
 Use each style with its matching map data:
 
-- `world.json` (the default): MapLibre `world.pmtiles`.
-- `v4.json`: Protomaps v4 data, either the full archive or a regional extract.
+- `world.json` (the default): MapLibre `world.pmtiles` (bundled in the client image and seeded into `/tiledata/world.pmtiles` at container startup when not already present).
+- `v4.json`: Optional Protomaps v4 data, either the full archive or a regional extract.
 
 Renaming `world.pmtiles` to `v4.pmtiles` does not change its contents or make it
 work with `v4.json`.
@@ -247,10 +253,11 @@ work with `v4.json`.
 
 - **Direction:** Output (browser requests), Input (frontend serves)
 - **External party:** Browser user agent
-- **Transport:** HTTP
+- **Transport:** HTTP and WebSocket (`/ws`)
 - **Default endpoint:** `http://<host>:21500`
-- **Served assets:** built JS/CSS bundle, Cesium assets, `runtime-config.js`,
-  `/map-styles/world.json`, `/map-styles/v4.json`, and bundled PBF glyphs
+- **Served assets and routes:** built JS/CSS bundle, Cesium assets, `runtime-config.js`,
+  `/map-styles/world.json`, `/map-styles/v4.json`, bundled PBF glyphs, and
+  `location /ws` HTTP/1.1 WebSocket reverse proxy to Graupel (`:21400`)
 
 #### Map style format
 
@@ -304,4 +311,13 @@ from the live-feed status and the hidden Cesium credits strip.
 - `WORLDVIEW_MAP_STYLE` and `WORLDVIEW_MAP_FILE` treat control characters, such as
   line breaks, as invalid rather than removing them. Invalid settings disable
   only the map, not the live simulation display.
+- On startup, if `WORLDVIEW_TILEDATA_DIR` (default `/tiledata`) exists and does
+  not already contain `world.pmtiles`, `docker/40-runtime-config.sh` atomically
+  seeds `world.pmtiles` from `WORLDVIEW_BUNDLED_WORLD_PMTILES` (default
+  `/opt/worldview/tiledata/world.pmtiles`).
+- On startup, when `WORLDVIEW_NGINX_CONF_PATH` is set or `/etc/nginx/conf.d`
+  exists and is writable, `docker/40-runtime-config.sh` writes the Nginx server
+  configuration with `location /ws` reverse-proxying WebSocket upgrades to
+  `GRAUPEL_UPSTREAM` (validated against `[A-Za-z0-9._-]+:[0-9]+`),
+  `host.containers.internal:21400`, or `169.254.1.2:21400`.
 - See [configuration](configuration.md) for accepted filenames and default values.

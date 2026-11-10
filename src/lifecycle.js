@@ -17,18 +17,36 @@ export function elapsedSinceUpdateSeconds(updateTimeSeconds, nowSeconds) {
 }
 
 /** Decide whether stale styling should be applied. */
-export function isTrackStale(updateTimeSeconds, nowSeconds) {
-  return elapsedSinceUpdateSeconds(updateTimeSeconds, nowSeconds) >= ENTITY_STALE_AFTER_SECONDS;
+export function isTrackStale(
+  updateTimeSeconds,
+  nowSeconds,
+  staleAfterSeconds = ENTITY_STALE_AFTER_SECONDS,
+) {
+  const threshold = Number.isFinite(staleAfterSeconds) && staleAfterSeconds > 0
+    ? staleAfterSeconds
+    : ENTITY_STALE_AFTER_SECONDS;
+  return elapsedSinceUpdateSeconds(updateTimeSeconds, nowSeconds) >= threshold;
 }
 
 /** Decide whether a track should be reaped (removed) from the map. */
-export function isTrackReapable(updateTimeSeconds, nowSeconds) {
-  return elapsedSinceUpdateSeconds(updateTimeSeconds, nowSeconds) >= ENTITY_REAP_AFTER_SECONDS;
+export function isTrackReapable(
+  updateTimeSeconds,
+  nowSeconds,
+  reapAfterSeconds = ENTITY_REAP_AFTER_SECONDS,
+) {
+  const threshold = Number.isFinite(reapAfterSeconds) && reapAfterSeconds > 0
+    ? reapAfterSeconds
+    : ENTITY_REAP_AFTER_SECONDS;
+  return elapsedSinceUpdateSeconds(updateTimeSeconds, nowSeconds) >= threshold;
 }
 
 /** Return the status label shown in the UI. */
-export function trackStatusLabel(updateTimeSeconds, nowSeconds) {
-  return isTrackStale(updateTimeSeconds, nowSeconds) ? 'Stale' : 'Live';
+export function trackStatusLabel(
+  updateTimeSeconds,
+  nowSeconds,
+  staleAfterSeconds = ENTITY_STALE_AFTER_SECONDS,
+) {
+  return isTrackStale(updateTimeSeconds, nowSeconds, staleAfterSeconds) ? 'Stale' : 'Live';
 }
 
 /** Neutral land radios are eligible for dome overlays. */

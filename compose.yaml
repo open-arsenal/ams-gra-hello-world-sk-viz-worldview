@@ -10,9 +10,14 @@ services:
     image: registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/viz/worldview:latest
     ports:
       - "${WORLDVIEW_CLIENT_PORT:-21500}:80"
+    extra_hosts:
+      - "host.containers.internal:host-gateway"
+    volumes:
+      - ./tiledata:/tiledata:z
     environment:
       # Optional explicit endpoint overrides. Leave unset to let the browser
-      # derive host/protocol defaults from the page origin.
+      # derive host/protocol defaults from the page origin (same-origin /ws).
+      GRAUPEL_UPSTREAM: ${GRAUPEL_UPSTREAM:-}
       WORLDVIEW_WS_URL: ${WORLDVIEW_WS_URL:-}
       WORLDVIEW_MAP_STYLE: ${WORLDVIEW_MAP_STYLE:-world.json}
       WORLDVIEW_MAP_FILE: ${WORLDVIEW_MAP_FILE:-/tiledata/world.pmtiles}
@@ -24,8 +29,12 @@ services:
       WORLDVIEW_NAMESPACE_UUID: ${WORLDVIEW_NAMESPACE_UUID-507e1ce1-1111-4444-8888-507e1ce11111}
       WORLDVIEW_PLATFORM_SYSTEM_NAME: ${WORLDVIEW_PLATFORM_SYSTEM_NAME-supercell}
       WORLDVIEW_MISSION_NAME: ${WORLDVIEW_MISSION_NAME-mission}
+      WORLDVIEW_ENTITY_STALE_SECONDS: ${WORLDVIEW_ENTITY_STALE_SECONDS:-5}
+      WORLDVIEW_ENTITY_REAP_SECONDS: ${WORLDVIEW_ENTITY_REAP_SECONDS:-30}
+      WORLDVIEW_RAY_TTL_MS: ${WORLDVIEW_RAY_TTL_MS:-500}
+      WORLDVIEW_UCI_HEALTH_STALE_SECONDS: ${WORLDVIEW_UCI_HEALTH_STALE_SECONDS:-15}
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost/ || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -34,10 +43,12 @@ services:
 
   tileserver:
     image: docker.io/protomaps/go-pmtiles:v1.30.1
+    depends_on:
+      - cesiumjs-client
     ports:
       - "${WORLDVIEW_TILESERVER_PORT:-21501}:8080"
     volumes:
-      - ./tiledata:/tiledata:ro,Z
+      - ./tiledata:/tiledata:ro,z
     command: serve /tiledata --cors=*
     # Archive availability is diagnostic only; the client has no tileserver dependency.
     healthcheck:

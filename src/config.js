@@ -13,17 +13,22 @@ const RUNTIME_KEYS = {
   namespaceUuid: 'WORLDVIEW_NAMESPACE_UUID',
   platformSystemName: 'WORLDVIEW_PLATFORM_SYSTEM_NAME',
   missionName: 'WORLDVIEW_MISSION_NAME',
+  entityStaleSeconds: 'WORLDVIEW_ENTITY_STALE_SECONDS',
+  entityReapSeconds: 'WORLDVIEW_ENTITY_REAP_SECONDS',
+  rayTtlMs: 'WORLDVIEW_RAY_TTL_MS',
+  uciHealthStaleSeconds: 'WORLDVIEW_UCI_HEALTH_STALE_SECONDS',
 };
 
 /** Build host/protocol-aware defaults for local and deployed environments. */
-export function defaultAppConfig(hostname, protocol = 'http:') {
+export function defaultAppConfig(hostname, protocol = 'http:', host) {
   const safeHost = hostname || 'localhost';
+  const safeOriginHost = host || safeHost;
   const secureOrigin = protocol === 'https:';
   const wsScheme = secureOrigin ? 'wss' : 'ws';
   const httpScheme = secureOrigin ? 'https' : 'http';
 
   return {
-    wsUrl: `${wsScheme}://${safeHost}:21400`,
+    wsUrl: `${wsScheme}://${safeOriginHost}/ws`,
     mapStyleFile: 'world.json',
     mapFile: '/tiledata/world.pmtiles',
     tileUrlTemplate: `${httpScheme}://${safeHost}:21501/world/{z}/{x}/{y}.mvt`,
@@ -32,6 +37,10 @@ export function defaultAppConfig(hostname, protocol = 'http:') {
     simCenterLat: 36.0143,
     simCenterLon: -75.6676,
     namespaceUuid: '507e1ce1-1111-4444-8888-507e1ce11111',
+    entityStaleSeconds: 5,
+    entityReapSeconds: 30,
+    rayTtlMs: 500,
+    uciHealthStaleSeconds: 15,
   };
 }
 
@@ -64,7 +73,8 @@ export function resolveAppConfig(options = {}) {
   const runtimeConfig = options.runtimeConfig ?? readRuntimeConfig();
   const hostname = options.hostname ?? globalThis?.location?.hostname ?? 'localhost';
   const protocol = options.protocol ?? globalThis?.location?.protocol ?? 'http:';
-  const defaults = defaultAppConfig(hostname, protocol);
+  const host = options.host ?? (options.hostname ? options.hostname : globalThis?.location?.host) ?? hostname;
+  const defaults = defaultAppConfig(hostname, protocol, host);
 
   const wsUrl = pickStringValue(
     runtimeConfig,
@@ -134,6 +144,45 @@ export function resolveAppConfig(options = {}) {
     missionName,
   });
 
+  const entityStaleSeconds = parseBoundedNumberWithFallback(
+    pickStringValue(runtimeConfig, RUNTIME_KEYS.entityStaleSeconds),
+    defaults.entityStaleSeconds,
+    1,
+    3600,
+    'WORLDVIEW_ENTITY_STALE_SECONDS',
+  );
+
+  let entityReapSeconds = parseBoundedNumberWithFallback(
+    pickStringValue(runtimeConfig, RUNTIME_KEYS.entityReapSeconds),
+    defaults.entityReapSeconds,
+    1,
+    3600,
+    'WORLDVIEW_ENTITY_REAP_SECONDS',
+  );
+  if (entityReapSeconds <= entityStaleSeconds) {
+    const fallbackReap = Math.max(defaults.entityReapSeconds, entityStaleSeconds + 1);
+    console.warn(
+      `[worldview] invalid WORLDVIEW_ENTITY_REAP_SECONDS=${entityReapSeconds} (must be > WORLDVIEW_ENTITY_STALE_SECONDS=${entityStaleSeconds}); using ${fallbackReap}`,
+    );
+    entityReapSeconds = fallbackReap;
+  }
+
+  const rayTtlMs = parseBoundedNumberWithFallback(
+    pickStringValue(runtimeConfig, RUNTIME_KEYS.rayTtlMs),
+    defaults.rayTtlMs,
+    100,
+    60000,
+    'WORLDVIEW_RAY_TTL_MS',
+  );
+
+  const uciHealthStaleSeconds = parseBoundedNumberWithFallback(
+    pickStringValue(runtimeConfig, RUNTIME_KEYS.uciHealthStaleSeconds),
+    defaults.uciHealthStaleSeconds,
+    1,
+    3600,
+    'WORLDVIEW_UCI_HEALTH_STALE_SECONDS',
+  );
+
   return {
     wsUrl,
     mapStyleFile,
@@ -149,6 +198,10 @@ export function resolveAppConfig(options = {}) {
     platformSystemName,
     missionName,
     derivedUciMappings,
+    entityStaleSeconds,
+    entityReapSeconds,
+    rayTtlMs,
+    uciHealthStaleSeconds,
   };
 }
 
