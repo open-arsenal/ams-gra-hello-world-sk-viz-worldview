@@ -3,7 +3,6 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import {
   altFeetValue,
   knotsValue,
-  escapeHtml,
   tacticalLabelText,
   formatSecondsAgo,
   formatDistanceNm,
@@ -34,10 +33,6 @@ describe('formatting helpers', () => {
     expect(knotsValue(Number.NaN)).toBe('--');
   });
 
-  it('escapes HTML-sensitive characters', () => {
-    expect(escapeHtml(`<tag a='1'>&\"`)).toBe('&lt;tag a=&#39;1&#39;&gt;&amp;\&quot;');
-  });
-
   it('normalizes tactical labels to upper case', () => {
     expect(tacticalLabelText('eagle11')).toBe('EAGLE11');
   });
@@ -66,6 +61,8 @@ describe('formatting helpers', () => {
   it('parses DIS entity ID numeric suffix from CZML ID', () => {
     expect(entityIdFromCzml('node-air-42')).toBe(42);
     expect(entityIdFromCzml('entity-0042')).toBe(42);
+    expect(entityIdFromCzml('entity- 15 ')).toBe(15);
+    expect(entityIdFromCzml('15')).toBe(15);
   });
 
   it('returns sentinel -1 and warns for non-numeric suffixes', () => {
@@ -73,9 +70,12 @@ describe('formatting helpers', () => {
 
     expect(entityIdFromCzml('entity-alpha')).toBe(-1);
     expect(entityIdFromCzml('entity-')).toBe(-1);
+    expect(entityIdFromCzml('entity--')).toBe(-1);
     expect(entityIdFromCzml('entity-11abc')).toBe(-1);
+    expect(entityIdFromCzml('entity-+42')).toBe(-1);
+    expect(entityIdFromCzml('entity-1e5')).toBe(-1);
 
-    expect(warnSpy).toHaveBeenCalledTimes(3);
+    expect(warnSpy).toHaveBeenCalledTimes(6);
   });
 
   it('returns sentinel -1 and warns for malformed id values', () => {

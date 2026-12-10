@@ -10,7 +10,7 @@ This document defines interfaces crossing the Worldview process boundary.
 - **External party:** Graupel (upstream CZML and UCI stream producer)
 - **Transport:** WebSocket over TCP
 - **Default browser endpoint:** `ws://<location.host>/ws` (or `wss://<location.host>/ws` on HTTPS origins), reverse-proxied by Worldview's Nginx container to Graupel on port `21400`
-- **Default Nginx upstream:** `http://host.containers.internal:21400` (when `host.containers.internal` resolves) or `http://169.254.1.2:21400` (overridable via `GRAUPEL_UPSTREAM`)
+- **Default Nginx upstream:** `http://host.containers.internal:21400` (when `host.containers.internal` resolves), `http://host.docker.internal:21400` (when `host.docker.internal` resolves), or `http://169.254.1.2:21400` (overridable via `GRAUPEL_UPSTREAM`)
 - **Direct browser override:** Set `WORLDVIEW_WS_URL` (for example `ws://<host>:21400`) to connect the browser directly to an explicit WebSocket endpoint
 - **Payload:** JSON CZML packet object, array of CZML packet objects, or a
   root-wrapped UCI message object in OMS LA CAL JSON format
@@ -205,31 +205,32 @@ DR model, velocity, acceleration, orientation, type metadata, appearance).
 
 ## Outputs
 
-### Browser → Tileserver HTTP
+### Browser → Same-Origin PMTiles Archive (or Optional HTTP Tile Override)
 
 - **Direction:** Output
-- **External party:** PMTiles tileserver (`go-pmtiles`)
-- **Transport:** HTTP
-- **Default endpoint template:** `http://<host>:21501/world/{z}/{x}/{y}.mvt`
-- **Format:** Mapbox Vector Tile (`.mvt`)
-- **Selection:** For a host file at `./tiledata/region.pmtiles`, set
-  `WORLDVIEW_MAP_FILE=/tiledata/region.pmtiles`. The default tile URL uses
-  `/region/{z}/{x}/{y}.mvt`.
-- **Metadata:** When Worldview builds the tile URL from the filename, it first
-  requests `GET /<archive-name>/metadata`. The JSON response must contain
-  `vector_layers`, an array of objects whose `id` fields name the available layers.
-  Each `id` must be a string containing more than whitespace. The list must include
-  every layer used by the style's `map` vector source. GeoJSON stored in the style
-  itself does not need to appear in this list.
-- **Overrides:** Setting `WORLDVIEW_TILE_URL_TEMPLATE` to a URL skips this check.
-  That tile server does not need to provide metadata.
+- **External party:** Worldview Nginx static server (default) or external HTTP MVT server (when `WORLDVIEW_TILE_URL_TEMPLATE` is set)
+- **Transport:** HTTP Byte-Range requests (`206 Partial Content`, `gzip off`)
+- **Default archive URL:** `/tiledata/world.pmtiles` (same-origin)
+- **Format:** PMTiles v3 archive containing Mapbox Vector Tiles (`.mvt`)
+- **Selection:** Set `WORLDVIEW_MAP_SOURCE` (or legacy alias `WORLDVIEW_MAP_FILE`)
+  to either a root-relative URL path (e.g. `/tiledata/region.pmtiles`,
+  `/tiledata/regions/us/v4.pmtiles`) or an `http://` / `https://` URL (e.g.
+  S3/GCS-hosted `v4.pmtiles`).
+- **Metadata:** Before rendering, Worldview reads the archive's embedded JSON
+  metadata via `pmtiles`. The metadata must contain `vector_layers`, an array of
+  objects whose `id` fields name the available layers. Each `id` must be a
+  string containing more than whitespace. The list must include every layer used
+  by the style's `map` vector source. GeoJSON stored in the style itself does
+  not need to appear in this list.
+- **Overrides:** Setting `WORLDVIEW_TILE_URL_TEMPLATE` to an explicit
+  `{z}/{x}/{y}.mvt` URL bypasses PMTiles loading and skips metadata preflight.
 
-This check only confirms that the tile server lists the layers the style needs.
+This check only confirms that the archive lists the layers the style needs.
 It does not inspect the tiles or test whether the map and labels display correctly.
 
 Use each style with its matching map data:
 
-- `world.json` (the default): MapLibre `world.pmtiles` (bundled in the client image and seeded into `/tiledata/world.pmtiles` at container startup when not already present).
+- `world.json` (the default): MapLibre `world.pmtiles` (baked into `/usr/share/nginx/html/tiledata/world.pmtiles` in the client image).
 - `v4.json`: Optional Protomaps v4 data, either the full archive or a regional extract.
 
 Renaming `world.pmtiles` to `v4.pmtiles` does not change its contents or make it
@@ -245,9 +246,12 @@ work with `v4.json`.
   reported tile errors disable only the optional map.
 - Cleanup cancels map requests and removes event listeners before destroying the
   map provider. If initialization finishes after cancellation, its result is
-  ignored. Worldview does not retry automatically; correct the problem and reload.
-  If the map is blank without a reported error, inspect tile and font requests
-  in the browser and check that the style matches the map data.
+  ignored. Worldview does not retry automatically; transient remote errors
+  (such as HTTP `5xx` or network interruptions) and expired pre-signed URLs
+  disable the basemap layer and require a full page reload (with a refreshed URL
+  if expired) to recover.
+  If the map is blank without a reported error, inspect PMTiles Range or tile
+  requests in the browser and check that the style matches the map data.
 
 ### Browser → Worldview static frontend
 
@@ -256,7 +260,7 @@ work with `v4.json`.
 - **Transport:** HTTP and WebSocket (`/ws`)
 - **Default endpoint:** `http://<host>:21500`
 - **Served assets and routes:** built JS/CSS bundle, Cesium assets, `runtime-config.js`,
-  `/map-styles/world.json`, `/map-styles/v4.json`, bundled PBF glyphs, and
+  `/map-styles/world.json`, `/map-styles/v4.json`, `/tiledata/*.pmtiles` (with `gzip off` for HTTP Byte-Range requests), and
   `location /ws` HTTP/1.1 WebSocket reverse proxy to Graupel (`:21400`)
 
 #### Map style format
@@ -271,12 +275,16 @@ data, never a remote data URL; their layers reference the source without a
 background layers are not supported by this renderer. Source URLs, additional vector or
 raster sources, and sprites are rejected.
 
-Runtime configuration supplies `sources.map.tiles` and, where the template
-declares glyphs, `glyphs`. Geometry, paint/layout and filter expressions are
-interpreted by the existing renderer, not reimplemented by the loader. The world
-style applies a dark tactical palette matching the Cesium grid background and
-`v4.json`. Its constant ocean background is a filled, embedded polygon covering
-the Web Mercator extent because the renderer discards background layers. See
+Runtime configuration supplies `sources.map.tiles` when an explicit
+`WORLDVIEW_TILE_URL_TEMPLATE` override is set; otherwise `MVTImageryProvider`
+reads vector tiles directly from the configured PMTiles archive (same-origin
+root-relative path or remote `http(s)://` URL).
+Labels are rendered via browser canvas fonts, so no `.pbf` glyph endpoint is
+needed. Geometry, paint/layout and filter expressions are interpreted by the
+renderer, not reimplemented by the loader. The world style applies a dark
+tactical palette matching the Cesium grid background and `v4.json`. Its constant
+ocean background is a filled, embedded polygon covering the Web Mercator extent
+because the renderer discards background layers. See
 [MapLibre style source, license, and modifications](../LICENSES/maplibre-demotiles/README.md).
 
 The style sets the tile zoom levels: 0–6 for `world.json` and 0–14 for `v4.json`.
@@ -301,23 +309,28 @@ from the live-feed status and the hidden Cesium credits strip.
 - **Direction:** Input to browser app
 - **Producer:** `docker/40-runtime-config.sh`
 - **Consumer:** `window.__WORLDVIEW_CONFIG__`
-- **Transport:** Static JS file (`runtime-config.js`)
+- **Transport:** Static JS file (`/runtime-config.js`, generated at `/tmp/runtime-config.js` by default)
 
 #### Contract rules
 
 - Only predefined `WORLDVIEW_*` keys are emitted.
 - Unset keys are omitted; browser fallback defaults apply.
 - Values are escaped for safe single-quoted JS string embedding.
-- `WORLDVIEW_MAP_STYLE` and `WORLDVIEW_MAP_FILE` treat control characters, such as
-  line breaks, as invalid rather than removing them. Invalid settings disable
-  only the map, not the live simulation display.
-- On startup, if `WORLDVIEW_TILEDATA_DIR` (default `/tiledata`) exists and does
-  not already contain `world.pmtiles`, `docker/40-runtime-config.sh` atomically
-  seeds `world.pmtiles` from `WORLDVIEW_BUNDLED_WORLD_PMTILES` (default
-  `/opt/worldview/tiledata/world.pmtiles`).
+- `WORLDVIEW_MAP_STYLE`, `WORLDVIEW_MAP_SOURCE`, and `WORLDVIEW_MAP_FILE` treat
+  control characters, such as line breaks, as invalid rather than removing them.
+  Invalid settings disable only the map, not the live simulation display.
 - On startup, when `WORLDVIEW_NGINX_CONF_PATH` is set or `/etc/nginx/conf.d`
   exists and is writable, `docker/40-runtime-config.sh` writes the Nginx server
-  configuration with `location /ws` reverse-proxying WebSocket upgrades to
+  configuration listening on port `8080` (and `[::]:8080` when `/proc/net/if_inet6`
+  exists) with `server_tokens off;`, baseline HTTP security headers
+  (`X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`,
+  `X-Frame-Options: SAMEORIGIN`, and `Content-Security-Policy: base-uri 'self'; frame-ancestors 'self'; object-src 'none'`),
+  JSON operational routes (`/health`, `/ready`, `/status`),
+  `location = /runtime-config.js` (`alias /tmp/runtime-config.js;`,
+  `Cache-Control: no-store`), `location ^~ /tiledata/` (`gzip off`) for HTTP
+  Byte-Range reads, `location = /50x.html` backed by `public/50x.html`, and
+  `location /ws` reverse-proxying WebSocket upgrades to
   `GRAUPEL_UPSTREAM` (validated against `[A-Za-z0-9._-]+:[0-9]+`),
-  `host.containers.internal:21400`, or `169.254.1.2:21400`.
+  `host.containers.internal:21400`, `host.docker.internal:21400`, or
+  `169.254.1.2:21400`.
 - See [configuration](configuration.md) for accepted filenames and default values.

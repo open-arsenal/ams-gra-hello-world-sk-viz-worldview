@@ -10,14 +10,6 @@ export function knotsValue(knots) {
     return Math.round(knots).toLocaleString();
 }
 
-export function escapeHtml(value) {
-    return String(value)
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;')
-        .replaceAll("'", '&#39;');
-}
 
 export function tacticalLabelText(name) {
     return name.toUpperCase();
@@ -40,6 +32,21 @@ export function formatDistanceNm(meters) {
 }
 
 /**
+ * Returns true when `token` is a non-empty base-10 integer string (optional
+ * leading `-` followed by one or more ASCII digits).
+ */
+function isDecimalIntegerToken(token) {
+    if (!token || token.length > 32) return false;
+    const start = token.charCodeAt(0) === 45 ? 1 : 0; // '-'
+    if (start >= token.length) return false;
+    for (let i = start; i < token.length; i++) {
+        const code = token.charCodeAt(i);
+        if (code < 48 || code > 57) return false; // '0'..'9'
+    }
+    return true;
+}
+
+/**
  * Parses a DIS entity ID from the last hyphen-delimited CZML ID token.
  *
  * Returns `-1` and emits a warning when the suffix is missing or not a
@@ -51,8 +58,10 @@ export function entityIdFromCzml(czmlId) {
         return -1;
     }
 
-    const suffix = czmlId.split('-').pop()?.trim() ?? '';
-    if (!/^-?\d+$/.test(suffix)) {
+    const lastDash = czmlId.lastIndexOf('-');
+    const rawSuffix = lastDash === -1 ? czmlId : czmlId.slice(lastDash + 1);
+    const suffix = rawSuffix.trim();
+    if (!isDecimalIntegerToken(suffix)) {
         console.warn(`[worldview] invalid CZML entity id=${JSON.stringify(czmlId)}; using sentinel -1`);
         return -1;
     }

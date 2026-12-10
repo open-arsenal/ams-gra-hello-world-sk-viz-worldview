@@ -23,9 +23,11 @@ For compose deployment values:
 3. Default expressions in `compose.yaml` (`${VAR-default}` or `${VAR:-default}`)
 
 By default, `compose.yaml` does not force endpoint hostnames for the browser
-config. If `WORLDVIEW_WS_URL`, `WORLDVIEW_TILE_URL_TEMPLATE`, and
-`WORLDVIEW_GLYPH_URL_TEMPLATE` are unset, the client derives host/protocol from
-`window.location` (`WORLDVIEW_WS_URL` defaults to same-origin `<ws/wss>://<location.host>/ws`, which Worldview's Nginx container reverse-proxies to Graupel on port `21400`).
+config. If `WORLDVIEW_WS_URL` and `WORLDVIEW_TILE_URL_TEMPLATE` are unset, the
+client uses same-origin paths derived from `window.location` (`WORLDVIEW_WS_URL`
+defaults to `<ws/wss>://<location.host>/ws`, reverse-proxied by Nginx to Graupel
+on port `21400`, and maps load directly from same-origin `/tiledata/world.pmtiles`
+via HTTP Byte-Range requests).
 
 ## Browser runtime variables
 
@@ -35,9 +37,9 @@ These keys are emitted to `window.__WORLDVIEW_CONFIG__` when set.
 |---|---|---|---|---|
 | `WORLDVIEW_WS_URL` | URL string | `<ws/wss>://<location.host>/ws` | Must be a valid WebSocket URL | `ws://localhost:21400` |
 | `WORLDVIEW_MAP_STYLE` | filename | `world.json` | Style file ending in `.json`; up to 64 characters including the extension | `v4.json` |
-| `WORLDVIEW_MAP_FILE` | container path | `/tiledata/world.pmtiles` | File directly under `/tiledata/`, ending in `.pmtiles`; filename up to 128 characters including the extension | `/tiledata/region-v4.pmtiles` |
-| `WORLDVIEW_TILE_URL_TEMPLATE` | URL template string | `<http/https>://<page-host>:21501/<archive-name>/{z}/{x}/{y}.mvt` | Include `{z}`, `{x}`, `{y}` placeholders. If set, use this URL instead of the default tile URL. | `https://tiles.example/region/{z}/{x}/{y}.mvt` |
-| `WORLDVIEW_GLYPH_URL_TEMPLATE` | URL template string | `<http/https>://<page-host>:21500/fonts/{fontstack}/{range}.pbf` | Must include `{fontstack}` and `{range}` placeholders | `http://localhost:21500/fonts/{fontstack}/{range}.pbf` |
+| `WORLDVIEW_MAP_SOURCE` | root-relative path or HTTP(S) URL | `/tiledata/world.pmtiles` | Root-relative URL path (starting with `/`, no `..`, no whitespace/control chars) or `http://` / `https://` URL pointing to a PMTiles archive (supports S3/GCS hosted archives and pre-signed URLs). | `https://bucket.example.com/v4.pmtiles` |
+| `WORLDVIEW_MAP_FILE` | root-relative path or HTTP(S) URL *(deprecated alias)* | unset | Backward-compatible alias for `WORLDVIEW_MAP_SOURCE` with identical path/URL rules. Used when `WORLDVIEW_MAP_SOURCE` is unset or empty. | `/tiledata/region-v4.pmtiles` |
+| `WORLDVIEW_TILE_URL_TEMPLATE` | URL template string | unset (uses direct PMTiles loading) | Include `{z}`, `{x}`, `{y}` placeholders. If set, bypasses direct PMTiles reading and fetches `{z}/{x}/{y}.mvt` tiles from this URL. | `https://tiles.example/region/{z}/{x}/{y}.mvt` |
 | `WORLDVIEW_OWNSHIP_DIS_ENTITY_ID` | integer | `1` | Integer | `1` |
 | `WORLDVIEW_SIM_CENTER_LAT` | number | `36.0143` | `-90 <= value <= 90` | `36.0143` |
 | `WORLDVIEW_SIM_CENTER_LON` | number | `-75.6676` | `-180 <= value <= 180` | `-75.6676` |
@@ -51,48 +53,68 @@ These keys are emitted to `window.__WORLDVIEW_CONFIG__` when set.
 
 ### Optional map selection
 
-By default, Worldview uses the included `world.json` style and the bundled
-`world.pmtiles` archive, which `docker/40-runtime-config.sh` seeds automatically
-into `./tiledata/world.pmtiles` at container startup. See the
-[installation instructions](../README.md#installation) for optional high-resolution Protomaps archives.
+By default, Worldview uses the included `world.json` style and the baked-in
+`/usr/share/nginx/html/tiledata/world.pmtiles` archive, served directly by Nginx
+via same-origin HTTP Byte-Range requests (`206 Partial Content`) with zero
+sidecar containers. See the [installation instructions](../README.md#installation)
+for optional high-resolution Protomaps archives.
 
-To use a different map, choose its style and data file separately. For example,
-with v4-compatible data saved as `./tiledata/my-region.pmtiles`:
+To use a different local map, bind-mount your host `./tiledata` directory at
+`/usr/share/nginx/html/tiledata:ro,z` and choose its style and source path
+separately. For example, with v4-compatible data saved as
+`./tiledata/my-region.pmtiles`:
 
 ```env
 WORLDVIEW_MAP_STYLE=v4.json
-WORLDVIEW_MAP_FILE=/tiledata/my-region.pmtiles
+WORLDVIEW_MAP_SOURCE=/tiledata/my-region.pmtiles
 ```
+
+For online/cloud deployments (such as Kubernetes test environments with a
+cloud-hosted full `v4.pmtiles` archive in S3 or GCS), point `WORLDVIEW_MAP_SOURCE`
+directly at the remote `https://` URL (the bucket must allow CORS `GET`/`HEAD`
+with request header `Range` and exposed headers `ETag`, `Content-Range`,
+`Content-Length`, and `Accept-Ranges`):
+
+```env
+WORLDVIEW_MAP_STYLE=v4.json
+WORLDVIEW_MAP_SOURCE=https://bucket.example.com/v4.pmtiles
+```
+
+> **Note:** Worldview fails closed on archive or tile errors and does not retry
+> automatically. Any transient remote error (for example, an HTTP `5xx` or
+> network interruption) or an expired pre-signed URL disables the basemap layer
+> (while keeping the grid and live simulation running) and requires a full page
+> reload—after updating `WORLDVIEW_MAP_SOURCE` if a pre-signed URL expired.
 
 - `WORLDVIEW_MAP_STYLE` names a style file included in Worldview. The supplied
   styles are `world.json` and `v4.json`, served from `/map-styles/`.
-- `WORLDVIEW_MAP_FILE` is the data file's path **inside the tile-server container**.
-  Compose makes the host's `./tiledata` directory available there as `/tiledata`.
-  Do not enter a host path such as `/home/me/maps/my-region.pmtiles`.
+- `WORLDVIEW_MAP_SOURCE` (and its backward-compatible alias `WORLDVIEW_MAP_FILE`)
+  accepts any clean root-relative URL path served by Worldview (such as
+  `/tiledata/my-region.pmtiles` or `/tiledata/regions/us/v4.pmtiles`) or an
+  explicit `http://` / `https://` PMTiles URL. When both are set,
+  `WORLDVIEW_MAP_SOURCE` takes precedence.
 
-Changing the style does not select, download or rename the data file.
+Changing the style does not select, download or rename the archive.
 
-Before loading a local map, Worldview checks that the data is available and
-contains the layers the style needs. In the example above, it reads
-`/my-region/metadata` from the tile server, then requests tiles at
-`/my-region/{z}/{x}/{y}.mvt`. The server address defaults to the page's hostname
-on port `21501`, using the same HTTP or HTTPS scheme as the page.
+Before loading a PMTiles archive, Worldview reads the archive's embedded
+JSON metadata via HTTP Range requests to verify that the archive contains all
+source layers required by the selected style, then reads individual vector tiles
+directly in the browser using `pmtiles`.
 
-#### Using another tile server
+#### Using an external HTTP tile server
 
-Set `WORLDVIEW_TILE_URL_TEMPLATE` to use another tile server. Choose a style that
-matches its map data; Worldview does not check that match.
+Set `WORLDVIEW_TILE_URL_TEMPLATE` to use an external `{z}/{x}/{y}.mvt` tile
+server instead of direct PMTiles loading. Choose a style that matches its map
+data; Worldview skips PMTiles metadata preflight when an explicit tile URL
+template is configured.
 
-For client-only startup, set this URL and run
-`podman-compose up -d cesiumjs-client`. If you change the tile server's host port
-or put it behind a reverse proxy, set the URL to the address the browser can reach.
+#### Validation rules
 
-#### Filename limits
-
-Style and data filenames may contain letters (`A-Z`, `a-z`), digits, dots,
-underscores and hyphens. Use the lowercase `.json` or `.pmtiles` extension and the
-length limits in the table above. Subdirectories and spaces are not accepted.
-These limits apply to both map settings even when using another tile server.
+- `WORLDVIEW_MAP_STYLE` may contain letters (`A-Z`, `a-z`), digits, dots,
+  underscores, and hyphens, ending in `.json` (up to 64 characters).
+- `WORLDVIEW_MAP_SOURCE` / `WORLDVIEW_MAP_FILE` must be either a root-relative
+  path starting with `/` (not `//`, no `..` traversal) or an `http://` /
+  `https://` URL (up to 2048 characters), with no spaces or control characters.
 
 Leaving either setting unset or empty uses its default. An invalid setting
 prevents the map from loading, but does not stop the live simulation display.
@@ -102,21 +124,21 @@ automatically. See [troubleshooting](troubleshooting.md).
 
 ### Protocol-aware defaults
 
-If runtime values are omitted, Worldview derives schemes from the page protocol:
+If `WORLDVIEW_WS_URL` is omitted, Worldview derives the WebSocket scheme from the page protocol:
 
-- `http:` page origin → `ws://` and `http://`
-- `https:` page origin → `wss://` and `https://`
+- `http:` page origin → `ws://`
+- `https:` page origin → `wss://`
+
+The default PMTiles map source (`/tiledata/world.pmtiles`) is a same-origin root-relative path and automatically inherits the page origin and scheme.
 
 ## Runtime-config generator variables
 
 | Variable | Type | Default | Description |
 |---|---|---|---|
-| `GRAUPEL_UPSTREAM` | `host:port` or `host` | `host.containers.internal:21400` (when resolvable) or `169.254.1.2:21400` | Upstream Graupel WebSocket target used by `docker/40-runtime-config.sh` for the Nginx `/ws` reverse proxy. Optional scheme prefixes (`http://`, `https://`, `ws://`, `wss://`) and trailing `/` are stripped, and `:21400` is appended when no port is given. |
+| `GRAUPEL_UPSTREAM` | `host:port` or `host` | `host.containers.internal:21400`, `host.docker.internal:21400` (first resolvable), or `169.254.1.2:21400` | Upstream Graupel WebSocket target used by `docker/40-runtime-config.sh` for the Nginx `/ws` reverse proxy. Optional scheme prefixes (`http://`, `https://`, `ws://`, `wss://`) and trailing `/` are stripped, and `:21400` is appended when no port is given. |
 | `WORLDVIEW_NGINX_CONF_PATH` | path | `/etc/nginx/conf.d/default.conf` | Nginx server configuration path written by `docker/40-runtime-config.sh` |
-| `WORLDVIEW_IF_INET6_PATH` | path | `/proc/net/if_inet6` | Kernel IPv6 interface table path checked by `docker/40-runtime-config.sh` before emitting `listen [::]:80;` |
-| `WORLDVIEW_RUNTIME_CONFIG_PATH` | path | `/usr/share/nginx/html/runtime-config.js` | Output path written by `docker/40-runtime-config.sh` |
-| `WORLDVIEW_TILEDATA_DIR` | path | `/tiledata` | Directory where `docker/40-runtime-config.sh` seeds `world.pmtiles` when missing |
-| `WORLDVIEW_BUNDLED_WORLD_PMTILES` | path | `/opt/worldview/tiledata/world.pmtiles` | Bundled `world.pmtiles` archive copied into `WORLDVIEW_TILEDATA_DIR` on startup |
+| `WORLDVIEW_IF_INET6_PATH` | path | `/proc/net/if_inet6` | Kernel IPv6 interface table path checked by `docker/40-runtime-config.sh` before emitting `listen [::]:8080;` |
+| `WORLDVIEW_RUNTIME_CONFIG_PATH` | path | `/tmp/runtime-config.js` | Output path written by `docker/40-runtime-config.sh` (served at `/runtime-config.js` via `alias /tmp/runtime-config.js;` with `Cache-Control: no-store` in the runtime container; overridden to `public/runtime-config.js` for Vite development) |
 
 ## Compose-only variables
 
@@ -125,8 +147,8 @@ by browser code directly.
 
 | Variable | Type | Default (`compose.yaml`) | Description |
 |---|---|---|---|
-| `WORLDVIEW_CLIENT_PORT` | integer | `21500` | Host port mapped to client container port 80 |
-| `WORLDVIEW_TILESERVER_PORT` | integer | `21501` | Host port mapped to tileserver port 8080 |
+| `WORLDVIEW_BIND_IP` | IP address | `127.0.0.1` | Host IP address bound for the client port mapping in `compose.yaml` |
+| `WORLDVIEW_CLIENT_PORT` | integer | `21500` | Host port mapped to client container port 8080 |
 
 ## Local development
 
@@ -138,10 +160,4 @@ Compose reads `.env` automatically. Adjust values in `.env` as needed.
 
 ## Injection mechanism
 
-At container startup, `docker/40-runtime-config.sh` writes
-`runtime-config.js` and `/etc/nginx/conf.d/default.conf`. Only known
-`WORLDVIEW_*` keys are emitted to `runtime-config.js`; unset keys are omitted so
-application fallbacks apply. For `/etc/nginx/conf.d/default.conf`,
-`docker/40-runtime-config.sh` resolves the `/ws` reverse-proxy upstream in order:
-`GRAUPEL_UPSTREAM` override, `host.containers.internal:21400` when resolvable via
-`getent hosts host.containers.internal`, or `169.254.1.2:21400`.
+At container startup, `docker/40-runtime-config.sh` writes `/tmp/runtime-config.js` (served at `/runtime-config.js` with `Cache-Control: no-store`) and `/etc/nginx/conf.d/default.conf` listening on port `8080`. Only known `WORLDVIEW_*` keys are emitted to `/tmp/runtime-config.js`; unset keys are omitted so application fallbacks apply. For `/etc/nginx/conf.d/default.conf`, `docker/40-runtime-config.sh` resolves the `/ws` reverse-proxy upstream in order: `GRAUPEL_UPSTREAM` override, `host.containers.internal:21400` when resolvable via `getent hosts host.containers.internal`, `host.docker.internal:21400` when resolvable via `getent hosts host.docker.internal`, or `169.254.1.2:21400`.

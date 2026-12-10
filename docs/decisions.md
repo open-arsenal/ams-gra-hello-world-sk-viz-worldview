@@ -35,12 +35,14 @@ environments without rebuilding.
 
 ## Protocol-aware default schemes and same-origin `/ws` proxy
 
-When runtime config is unset, the client derives WebSocket and HTTP schemes from
-the page protocol (`http:` → `ws/http`, `https:` → `wss/https`) and defaults its
-WebSocket URL to same-origin `/ws` (`<ws/wss>://<location.host>/ws`). Worldview's
+When runtime config is unset, the client derives the WebSocket scheme from the
+page protocol (`http:` → `ws`, `https:` → `wss`) and defaults its WebSocket URL
+to same-origin `/ws` (`<ws/wss>://<location.host>/ws`), while the default
+PMTiles archive (`/tiledata/world.pmtiles`) is a same-origin root-relative path
+that automatically inherits the page origin and scheme. Worldview's
 Nginx container reverse-proxies `/ws` to Graupel on port `21400`, resolving the
-upstream target via `GRAUPEL_UPSTREAM`, `host.containers.internal:21400`, or
-`169.254.1.2:21400`.
+upstream target via `GRAUPEL_UPSTREAM`, `host.containers.internal:21400`,
+`host.docker.internal:21400`, or `169.254.1.2:21400`.
 
 **Rationale:** Prevents mixed-content browser errors when deployed behind HTTPS,
 allows host browsers on VM-backed container runtimes (such as Windows Subsystem
@@ -61,16 +63,18 @@ eliminates visible position jumps caused by WebSocket delivery jitter.
 Half-dome overlays are rendered only for neutral DIS radio emitters
 (`force_id=3`, `entity_type.kind=7`, `entity_type.domain=1`).
 
-## Tileserver base image pinning
+## Direct browser-side PMTiles loading and basemap integrity
 
-The compose tileserver service pins `docker.io/protomaps/go-pmtiles:v1.30.1`
-(tag-only, no digest) to reduce drift while keeping upgrades straightforward.
+Worldview serves `/tiledata/world.pmtiles` directly from its Nginx container
+with `gzip off` so the browser reads vector tiles via standard HTTP Byte-Range
+requests (`206 Partial Content`) using the official `pmtiles` library. The
+frontend `Containerfile` verifies the default MapLibre `world.pmtiles` basemap
+archive with a hardcoded SHA-256 checksum and fails closed on mismatch.
 
-## Font and default basemap artifact integrity
-
-The frontend Containerfile verifies both the OpenMapTiles fonts archive and the
-default MapLibre `world.pmtiles` basemap archive with hardcoded SHA256 checksums.
-Builds fail closed on mismatch.
+**Rationale:** Eliminates the `go-pmtiles` sidecar container, port `21501`,
+shared `/tiledata` startup seeding, and unused Protomaps PBF glyph assets
+(labels render directly via browser canvas fonts), cutting runtime image
+footprint and preserving a single-origin boundary behind HTTPS/IAP proxies.
 
 ## Graupel WebSocket multiplexing
 
@@ -111,9 +115,10 @@ Maps are optional. The viewer and live feed work without map data.
 ## Separate map styles and tile data
 
 Style JSON files and the default country-level `world.pmtiles` archive (zooms 0–6)
-are bundled with Worldview (`world.pmtiles` is seeded automatically into
-`/tiledata/world.pmtiles` at container startup), while optional high-resolution
-Protomaps `v4.pmtiles` archives are supplied separately. Styles and tiles are
+are bundled with Worldview (`world.pmtiles` is baked into
+`/usr/share/nginx/html/tiledata/world.pmtiles` inside the runtime image), while
+optional high-resolution Protomaps `v4.pmtiles` archives are supplied separately
+(via bind mount or remote `http(s)://` URL). Styles and tiles are
 selected independently, but their source layers must match. Changing the style
 does not select or download tile data.
 

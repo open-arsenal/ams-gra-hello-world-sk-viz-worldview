@@ -11,6 +11,8 @@ function setPulseOutlineColorAlpha(pulse, alpha) {
     const color = pulse?.color;
     if (!color) return;
     color.alpha = alpha;
+    // Cesium copies the Color into the property; mutating the source alone is invisible.
+    pulse.entity.ellipse.outlineColor.setValue(color);
 }
 
 function createRfPulse(tracked, viewer) {
@@ -29,7 +31,7 @@ function createRfPulse(tracked, viewer) {
                 semiMinorAxis: 1.0,
                 fill: false,
                 outline: true,
-                outlineColor: color,
+                outlineColor: new Cesium.ConstantProperty(color),
                 outlineWidth: 3,
                 height: renderAlt,
                 numberOfVerticalLines: 0,

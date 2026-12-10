@@ -5,6 +5,8 @@ node_modules/
 dist/
 build/
 tiledata/
+public/tiledata/
+public/runtime-config.js
 compose*.yaml
 !compose.yaml
 !compose.build.yaml
