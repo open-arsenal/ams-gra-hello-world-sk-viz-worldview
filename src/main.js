@@ -1,6 +1,6 @@
 import * as Cesium from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
-import MVTImageryProvider from 'mvt-imagery-provider';
+import MVTImageryProvider from './mvt-imagery-provider.js';
 
 import { ecefSpeedKts, bodyLosDirectionEcef, enuLosDirectionEcef } from './coord.js';
 import {
@@ -12,11 +12,19 @@ import {
 import { interpolatedTrackLLA, drPositionCartesian } from './deadreckoning.js';
 import { hasValidCzmlId, isUciSource, parseAngularRates, parsePacketPosition, extractEmbeddedUciPayload } from './packet.js';
 import { tickRfPulses, removeRfPulses, applyRfPulseVisibility } from './rfpulse.js';
+import { createReportLogRenderer } from './report-log.js';
 import {
-    altFeetValue, knotsValue, escapeHtml, tacticalLabelText,
+    altFeetValue, knotsValue, tacticalLabelText,
     formatSecondsAgo, formatDistanceNm, entityIdFromCzml,
 } from './formatting.js';
-import { isDomeEligible, isTrackStale, isTrackReapable, trackStatusLabel } from './lifecycle.js';
+import {
+    isDomeEligible,
+    isFeedTelemetryStale,
+    isTrackStale,
+    isTrackReapable,
+    resolveFeedConnectionState,
+    trackStatusLabel,
+} from './lifecycle.js';
 import { resolveAppConfig } from './config.js';
 import { startOptionalMap } from './map.js';
 import {
@@ -195,6 +203,7 @@ const categoryVisibility = {
 const simUiState = {
     packetCount: 0,
     lastPacketAt: null,
+    connectedAt: null,
 };
 let uciUiState = createOfflineUciHealthState();
 let uciEwLogEntries = [];
@@ -362,8 +371,12 @@ function updatePlatformStatusBadge(health) {
     if (!badge || !value) return;
 
     const healthLevel = health?.healthLevel ?? UCI_HEALTH_LEVELS.UNKNOWN;
-    const modeHtml = getModeBadgeHtml(health?.mode);
-    value.innerHTML = `<span>${escapeHtml(health?.stateLabel ?? 'Unknown')}</span>${modeHtml}`;
+    const modeNode = getModeBadgeNode(health?.mode);
+    value.replaceChildren();
+    const stateSpan = document.createElement('span');
+    stateSpan.textContent = health?.stateLabel ?? 'Unknown';
+    value.appendChild(stateSpan);
+    if (modeNode) value.appendChild(modeNode);
     badge.classList.remove(
         platformStatusClass(UCI_HEALTH_LEVELS.GREEN),
         platformStatusClass(UCI_HEALTH_LEVELS.YELLOW),
@@ -373,11 +386,13 @@ function updatePlatformStatusBadge(health) {
     badge.classList.add(platformStatusClass(healthLevel));
 }
 
-function getModeBadgeHtml(mode) {
-    if (!mode) return '';
+function getModeBadgeNode(mode) {
+    if (!mode) return null;
     const lower = mode.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const className = `mode-badge mode-badge-${lower}`;
-    return `<span class="${className}">[${escapeHtml(mode)}]</span>`;
+    const span = document.createElement('span');
+    span.className = `mode-badge mode-badge-${lower}`;
+    span.textContent = `[${mode}]`;
+    return span;
 }
 
 function updateDynamicHealthPanel(containerId, itemsMap, emptyMessage) {
@@ -385,11 +400,15 @@ function updateDynamicHealthPanel(containerId, itemsMap, emptyMessage) {
     if (!container) return;
 
     if (itemsMap.size === 0) {
-        container.innerHTML = `<div class="uci-empty-state">${emptyMessage}</div>`;
+        container.replaceChildren();
+        const emptyState = document.createElement('div');
+        emptyState.className = 'uci-empty-state';
+        emptyState.textContent = emptyMessage;
+        container.appendChild(emptyState);
         return;
     }
 
-    container.innerHTML = '';
+    container.replaceChildren();
     const sortedItems = Array.from(itemsMap.values()).sort((a, b) => a.name.localeCompare(b.name));
     
     for (const item of sortedItems) {
@@ -450,7 +469,9 @@ function showUciAlertPopup(message) {
 
     const title = document.createElement('div');
     title.className = 'uci-alert-title';
-    title.innerHTML = `${getModeBadgeHtml(alert.mode)}${escapeHtml(alert.title)}`;
+    const modeNode = getModeBadgeNode(alert.mode);
+    if (modeNode) title.appendChild(modeNode);
+    title.appendChild(document.createTextNode(alert.title));
     popup.appendChild(title);
 
     const meta = document.createElement('div');
@@ -474,39 +495,29 @@ function showUciAlertPopup(message) {
     }, UCI_ALERT_POPUP_TTL_MS);
 }
 
-function renderUciEwLog() {
-    const log = document.getElementById('uci-ew-log');
-    if (!log) return;
+function createReportLogRow(entry) {
+    const row = document.createElement('li');
+    row.className = 'uci-ew-log-entry';
 
-    log.replaceChildren();
+    const primary = document.createElement('div');
+    primary.className = 'uci-ew-log-primary';
+    const modeNode = getModeBadgeNode(entry.mode);
+    if (modeNode) primary.appendChild(modeNode);
+    primary.appendChild(document.createTextNode(entry.primaryText));
 
-    if (uciEwLogEntries.length === 0) {
-        const empty = document.createElement('li');
-        empty.className = 'uci-empty-state';
-        empty.id = 'uci-ew-log-empty';
-        empty.textContent = 'No reports received.';
-        log.appendChild(empty);
-        return;
-    }
-
-    for (const entry of uciEwLogEntries) {
-        const row = document.createElement('li');
-        row.className = 'uci-ew-log-entry';
-
-        const primary = document.createElement('div');
-        primary.className = 'uci-ew-log-primary';
-        primary.innerHTML = getModeBadgeHtml(entry.mode) + escapeHtml(entry.primaryText);
-
-        const details = document.createElement('div');
-        details.className = 'uci-ew-log-details';
-        details.textContent = entry.detailText;
-
-        row.append(primary, details);
-        log.appendChild(row);
-    }
-
-    log.scrollTop = log.scrollHeight;
+    const details = document.createElement('div');
+    details.className = 'uci-ew-log-details';
+    details.textContent = entry.detailText;
+    row.append(primary, details);
+    return row;
 }
+
+const renderUciEwLog = createReportLogRenderer(
+    document.getElementById('uci-ew-log'), 'No reports received.', createReportLogRow,
+);
+const renderUciIrLog = createReportLogRenderer(
+    document.getElementById('uci-ir-log'), 'No detections received.', createReportLogRow,
+);
 
 function scheduleAnimationFrame(callback) {
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
@@ -521,49 +532,16 @@ function scheduleUciEwLogRender() {
     ewLogRenderScheduled = true;
     scheduleAnimationFrame(() => {
         ewLogRenderScheduled = false;
-        renderUciEwLog();
+        renderUciEwLog(uciEwLogEntries);
     });
 }
 
 function appendUciSignalReportLog(message) {
     const nextEntries = applyUciEwLogMessage(uciEwLogEntries, message);
-    if (nextEntries === uciEwLogEntries) return;
+    if (nextEntries === uciEwLogEntries) return false;
     uciEwLogEntries = nextEntries;
     scheduleUciEwLogRender();
-}
-
-function renderUciIrLog() {
-    const log = document.getElementById('uci-ir-log');
-    if (!log) return;
-
-    log.replaceChildren();
-
-    if (uciIrLogEntries.length === 0) {
-        const empty = document.createElement('li');
-        empty.className = 'uci-empty-state';
-        empty.id = 'uci-ir-log-empty';
-        empty.textContent = 'No detections received.';
-        log.appendChild(empty);
-        return;
-    }
-
-    for (const entry of uciIrLogEntries) {
-        const row = document.createElement('li');
-        row.className = 'uci-ew-log-entry';
-
-        const primary = document.createElement('div');
-        primary.className = 'uci-ew-log-primary';
-        primary.innerHTML = getModeBadgeHtml(entry.mode) + escapeHtml(entry.primaryText);
-
-        const details = document.createElement('div');
-        details.className = 'uci-ew-log-details';
-        details.textContent = entry.detailText;
-
-        row.append(primary, details);
-        log.appendChild(row);
-    }
-
-    log.scrollTop = log.scrollHeight;
+    return true;
 }
 
 function scheduleUciIrLogRender() {
@@ -571,7 +549,7 @@ function scheduleUciIrLogRender() {
     irLogRenderScheduled = true;
     scheduleAnimationFrame(() => {
         irLogRenderScheduled = false;
-        renderUciIrLog();
+        renderUciIrLog(uciIrLogEntries);
     });
 }
 
@@ -685,7 +663,7 @@ function drawBearingRay(entry) {
 
 function appendUciIrLog(message) {
     const nextEntries = applyUciIrLogMessage(uciIrLogEntries, message);
-    if (nextEntries === uciIrLogEntries) return;
+    if (nextEntries === uciIrLogEntries) return false;
     uciIrLogEntries = nextEntries;
     scheduleUciIrLogRender();
 
@@ -693,6 +671,7 @@ function appendUciIrLog(message) {
     if (lastEntry) {
         drawBearingRay(lastEntry);
     }
+    return true;
 }
 
 function updateVisibilityToggleLabels() {
@@ -752,12 +731,16 @@ function updateSimulationPanel() {
     const packetCountEl = document.getElementById('top-packet-count');
     if (packetCountEl) packetCountEl.textContent = simUiState.packetCount.toLocaleString();
 
-    const isFeedStale = simUiState.lastPacketAt !== null && (Date.now() - simUiState.lastPacketAt > appConfig.entityStaleSeconds * 1000);
+    const isFeedStale = isFeedTelemetryStale({
+        lastPacketAtMs: simUiState.lastPacketAt,
+        connectedAtMs: simUiState.connectedAt,
+        nowMs: Date.now(),
+        staleAfterSeconds: appConfig.entityStaleSeconds,
+    });
 
-    if (simUiState.wsState === 'Live' && isFeedStale) {
-        updateStatus('Stale');
-    } else if (simUiState.wsState === 'Stale' && !isFeedStale) {
-        updateStatus('Live');
+    const nextWsState = resolveFeedConnectionState(simUiState.wsState, isFeedStale);
+    if (nextWsState !== simUiState.wsState) {
+        updateStatus(nextWsState);
     }
 
     const lastUpdateEl = document.getElementById('top-last-update');
@@ -838,37 +821,69 @@ function updateSimulationPanel() {
     const fixedEmptyEl = document.getElementById('sim-fixed-empty');
     if (!movingRowsEl || !movingEmptyEl || !fixedRowsEl || !fixedEmptyEl) return;
 
-    movingRowsEl.innerHTML = moving.map((e) => {
+    movingRowsEl.replaceChildren();
+    for (const e of moving) {
         const hidden = hiddenEntityIds.has(e.id);
         const stale = e.status === 'Stale';
-        const color = (hidden || stale) ? '#777' : escapeHtml(e.colorCss || '#9fd6ff');
-        const opacity = (hidden || stale) ? 'opacity:0.5' : '';
-        const cursor = stale ? 'cursor:not-allowed' : 'cursor:pointer';
-        return `
-        <tr data-entity-id="${escapeHtml(e.id)}" style="${cursor};${opacity}">
-            <td style="color:${color}">
-                <span class="track-name"><span class="track-dot"></span>${escapeHtml(e.countryBracket)} ${escapeHtml(e.name)}</span>
-            </td>
-            <td>${altFeetValue(e.alt)}</td>
-            <td>${knotsValue(e.speedKts)}</td>
-        </tr>`;
-    }).join('');
+        const color = (hidden || stale) ? '#777' : (e.colorCss || '#9fd6ff');
+        const opacity = (hidden || stale) ? '0.5' : '';
+        const cursor = stale ? 'not-allowed' : 'pointer';
+
+        const tr = document.createElement('tr');
+        tr.dataset.entityId = e.id;
+        tr.style.cursor = cursor;
+        if (opacity) tr.style.opacity = opacity;
+
+        const td1 = document.createElement('td');
+        td1.style.color = color;
+        const trackName = document.createElement('span');
+        trackName.className = 'track-name';
+        const trackDot = document.createElement('span');
+        trackDot.className = 'track-dot';
+        trackName.appendChild(trackDot);
+        trackName.appendChild(document.createTextNode(`${e.countryBracket} ${e.name}`));
+        td1.appendChild(trackName);
+
+        const td2 = document.createElement('td');
+        td2.textContent = altFeetValue(e.alt);
+
+        const td3 = document.createElement('td');
+        td3.textContent = knotsValue(e.speedKts);
+
+        tr.append(td1, td2, td3);
+        movingRowsEl.appendChild(tr);
+    }
     movingEmptyEl.style.display = moving.length ? 'none' : 'block';
 
-    fixedRowsEl.innerHTML = fixed.map((e) => {
+    fixedRowsEl.replaceChildren();
+    for (const e of fixed) {
         const hidden = hiddenEntityIds.has(e.id);
         const stale = e.status === 'Stale';
-        const color = (hidden || stale) ? '#777' : escapeHtml(e.colorCss || '#9fd6ff');
-        const opacity = (hidden || stale) ? 'opacity:0.5' : '';
-        const cursor = stale ? 'cursor:not-allowed' : 'cursor:pointer';
-        return `
-        <tr data-entity-id="${escapeHtml(e.id)}" style="${cursor};${opacity}">
-            <td style="color:${color}">
-                <span class="track-name"><span class="track-dot"></span>${escapeHtml(e.countryBracket)} ${escapeHtml(e.name)}</span>
-            </td>
-            <td>${altFeetValue(e.alt)}</td>
-        </tr>`;
-    }).join('');
+        const color = (hidden || stale) ? '#777' : (e.colorCss || '#9fd6ff');
+        const opacity = (hidden || stale) ? '0.5' : '';
+        const cursor = stale ? 'not-allowed' : 'pointer';
+
+        const tr = document.createElement('tr');
+        tr.dataset.entityId = e.id;
+        tr.style.cursor = cursor;
+        if (opacity) tr.style.opacity = opacity;
+
+        const td1 = document.createElement('td');
+        td1.style.color = color;
+        const trackName = document.createElement('span');
+        trackName.className = 'track-name';
+        const trackDot = document.createElement('span');
+        trackDot.className = 'track-dot';
+        trackName.appendChild(trackDot);
+        trackName.appendChild(document.createTextNode(`${e.countryBracket} ${e.name}`));
+        td1.appendChild(trackName);
+
+        const td2 = document.createElement('td');
+        td2.textContent = altFeetValue(e.alt);
+
+        tr.append(td1, td2);
+        fixedRowsEl.appendChild(tr);
+    }
     fixedEmptyEl.style.display = fixed.length ? 'none' : 'block';
 }
 
@@ -957,20 +972,42 @@ function setupHoverInspector() {
         hoverCard.style.borderColor = affiliationColor;
         hoverCard.style.boxShadow = `0 0 16px rgba(0, 0, 0, 0.45), 0 0 10px ${affiliationColor}`;
 
-        hoverCard.innerHTML = `
-            <div class="hover-title" style="color:${escapeHtml(stale ? '#a7a7a7' : (tracked.colorCss || '#e3efff'))}">${escapeHtml(tracked.countryBracket)} ${escapeHtml(tracked.name)}${pinned ? ' • PINNED' : ''}</div>
-            <div class="hover-grid" style="${stale ? 'opacity:0.65;' : ''}">
-                <div class="k">Status</div><div class="v">${status}</div>
-                <div class="k">Type</div><div class="v">${escapeHtml(tracked.entityTypeLabel || '--')}</div>
-                <div class="k">Country</div><div class="v">${escapeHtml(countryCodeToAcronym(tracked.countryCode))}</div>
-                <div class="k">Alt (HAE)</div><div class="v">${altFeetValue(interp.alt)} ft</div>
-                <div class="k">Vel</div><div class="v">${knotsValue(tracked.speedKts)} kts</div>
-                <div class="k">Lat</div><div class="v">${interp.lat.toFixed(4)}</div>
-                <div class="k">Lon</div><div class="v">${interp.lon.toFixed(4)}</div>
-                <div class="k">Dist Ownship</div><div class="v">${distanceNm} nm</div>
-                ${tracked.appearance && !tracked.isStaticEntity ? `<div class="k">Autopilot</div><div class="v" style="color:${tracked.appearance.manualOverride ? '#ff4444' : '#44ff44'}">${tracked.appearance.manualOverride ? '⚠ MANUAL' : '✓ ENGAGED'}</div>` : ''}
-            </div>
-        `;
+        hoverCard.replaceChildren();
+
+        const titleDiv = document.createElement('div');
+        titleDiv.className = 'hover-title';
+        titleDiv.style.color = stale ? '#a7a7a7' : (tracked.colorCss || '#e3efff');
+        titleDiv.textContent = `${tracked.countryBracket} ${tracked.name}${pinned ? ' • PINNED' : ''}`;
+        
+        const gridDiv = document.createElement('div');
+        gridDiv.className = 'hover-grid';
+        if (stale) gridDiv.style.opacity = '0.65';
+
+        const addRow = (k, v, vColor) => {
+            const kDiv = document.createElement('div');
+            kDiv.className = 'k';
+            kDiv.textContent = k;
+            const vDiv = document.createElement('div');
+            vDiv.className = 'v';
+            vDiv.textContent = v;
+            if (vColor) vDiv.style.color = vColor;
+            gridDiv.append(kDiv, vDiv);
+        };
+
+        addRow('Status', status);
+        addRow('Type', tracked.entityTypeLabel || '--');
+        addRow('Country', countryCodeToAcronym(tracked.countryCode));
+        addRow('Alt (HAE)', `${altFeetValue(interp.alt)} ft`);
+        addRow('Vel', `${knotsValue(tracked.speedKts)} kts`);
+        addRow('Lat', interp.lat.toFixed(4));
+        addRow('Lon', interp.lon.toFixed(4));
+        addRow('Dist Ownship', `${distanceNm} nm`);
+
+        if (tracked.appearance && !tracked.isStaticEntity) {
+            addRow('Autopilot', tracked.appearance.manualOverride ? '⚠ MANUAL' : '✓ ENGAGED', tracked.appearance.manualOverride ? '#ff4444' : '#44ff44');
+        }
+
+        hoverCard.append(titleDiv, gridDiv);
 
         const margin = 16;
         const x = Math.min(window.innerWidth - 280, Math.max(margin, screenPosition.x + 14));
@@ -1130,11 +1167,12 @@ setInterval(() => {
 updateMissionTime();
 updateSimulationPanel();
 resetUciHealthUi();
-renderUciEwLog();
+renderUciEwLog(uciEwLogEntries);
 
 function applyEntityPacket(packet) {
     const arr = Array.isArray(packet) ? packet : [packet];
     let entitiesChanged = false;
+    let applied = false;
     const wallNow = performance.now() / 1000.0;
 
     for (const p of arr) {
@@ -1142,8 +1180,8 @@ function applyEntityPacket(packet) {
         if (p.id === 'document') continue;
         if (isUciSource(p)) {
             const extracted = extractEmbeddedUciPayload(p);
-            if (extracted) {
-                handleUciMessage(extracted.messageType, extracted.message);
+            if (extracted && handleUciMessage(extracted.messageType, extracted.message)) {
+                applied = true;
             }
             continue;
         }
@@ -1615,9 +1653,7 @@ function applyEntityPacket(packet) {
         }
     }
 
-    if (entitiesChanged) {
-        updateSimulationPanel();
-    }
+    return { applied: applied || entitiesChanged, entitiesChanged };
 }
 
 // ── WebSocket client with automatic reconnect ────────────────────────────────
@@ -1675,7 +1711,7 @@ function handleUciMessage(messageType, message) {
     if (appConfig.derivedUciMappings.missionId) {
         const msgMissionId = extractUciId(message?.MessageHeader?.MissionID);
         if (msgMissionId !== appConfig.derivedUciMappings.missionId) {
-            return;
+            return false;
         }
     }
 
@@ -1683,49 +1719,51 @@ function handleUciMessage(messageType, message) {
     if (nextUciUiState !== uciUiState) {
         uciUiState = nextUciUiState;
         renderUciHealthUi();
-        return;
+        return true;
     }
 
     if (messageType === 'OperatorNotification') {
         showUciAlertPopup(message);
-        return;
+        return true;
     }
 
     if (messageType === 'SignalReport') {
-        appendUciSignalReportLog(message);
-        return;
+        return appendUciSignalReportLog(message);
     }
 
     if (messageType === 'NavigationReport') {
         const wpData = parseNavigationReportWaypoint(message);
-        if (wpData) {
-            updateWaypointEntity(wpData);
+        if (!wpData) {
+            return false;
         }
-        return;
+        updateWaypointEntity(wpData);
+        return true;
     }
 
     if (messageType === 'ObservationMeasurementReport') {
-        appendUciIrLog(message);
-        return;
+        return appendUciIrLog(message);
     }
 
     console.debug(`[graupel] received UCI ${messageType}; rendering not yet implemented`);
+    return false;
 }
 
 function applyGraupelPayload(payload) {
     const classified = classifyGraupelPayload(payload);
 
     if (classified.kind === GRAUPEL_MESSAGE_KINDS.CZML) {
-        applyEntityPacket(classified.payload);
-        return;
+        return applyEntityPacket(classified.payload);
     }
 
     if (classified.kind === GRAUPEL_MESSAGE_KINDS.UCI) {
-        handleUciMessage(classified.messageType, classified.message);
-        return;
+        return {
+            applied: handleUciMessage(classified.messageType, classified.message),
+            entitiesChanged: false,
+        };
     }
 
     console.warn('[graupel] ignored unsupported WebSocket payload:', payload);
+    return { applied: false, entitiesChanged: false };
 }
 
 function queueReconnect() {
@@ -1765,6 +1803,7 @@ function connectWebSocket() {
         if (socket !== ws) return;
 
         connectInFlight = false;
+        simUiState.connectedAt = Date.now();
         console.log('[graupel] WebSocket connected to', WS_URL);
         updateStatus('Live');
     };
@@ -1774,9 +1813,14 @@ function connectWebSocket() {
 
         try {
             const payload = JSON.parse(event.data);
-            simUiState.packetCount += 1;
-            simUiState.lastPacketAt = Date.now();
-            applyGraupelPayload(payload);
+            const result = applyGraupelPayload(payload);
+            if (result.applied) {
+                simUiState.packetCount += 1;
+                simUiState.lastPacketAt = Date.now();
+                if (result.entitiesChanged || simUiState.wsState === 'Stale') {
+                    updateSimulationPanel();
+                }
+            }
         } catch (err) {
             console.warn('[graupel] message handling error:', err);
         }
@@ -1787,6 +1831,7 @@ function connectWebSocket() {
 
         ws = null;
         connectInFlight = false;
+        simUiState.connectedAt = null;
         resetUciHealthUi();
         console.log(`[graupel] WebSocket closed, reconnecting in ${SOCKET_RECONNECT_DELAY_MS / 1000}s…`);
         queueReconnect();

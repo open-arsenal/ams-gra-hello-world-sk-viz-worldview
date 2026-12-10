@@ -1,3 +1,5 @@
+import { FetchSource, PMTiles } from 'pmtiles';
+
 /** Optional-map failures are separate from live-feed errors. */
 export class MapError extends Error {
   constructor(code, message, options) {
@@ -9,6 +11,79 @@ export class MapError extends Error {
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hasText = value => typeof value === 'string' && value.trim() !== '';
+
+class AbortableFetchSource extends FetchSource {
+  constructor(url) {
+    super(url);
+    this._defaultSignal = undefined;
+  }
+
+  setDefaultSignal(signal) {
+    this._defaultSignal = signal;
+  }
+
+  getBytes(offset, length, passedSignal, etag) {
+    return super.getBytes(offset, length, passedSignal ?? this._defaultSignal, etag);
+  }
+}
+
+class CustomFetchSource {
+  constructor(url, fetchImpl) {
+    this.url = url;
+    this._fetchImpl = fetchImpl;
+    this._defaultSignal = undefined;
+  }
+
+  getKey() {
+    return this.url;
+  }
+
+  setDefaultSignal(signal) {
+    this._defaultSignal = signal;
+  }
+
+  async getBytes(offset, length, passedSignal) {
+    const signal = passedSignal ?? this._defaultSignal;
+    const fetchImpl = this._fetchImpl;
+    const response = await fetchImpl(this.url, {
+      signal,
+      headers: { Range: `bytes=${offset}-${offset + length - 1}` },
+    });
+    if (!response.ok && response.status !== 206) {
+      throw new Error(`Bad response code: ${response.status}`);
+    }
+    const contentLength = response.headers?.get?.('Content-Length');
+    const parsedLength = contentLength === null || contentLength === undefined || contentLength === ''
+      ? NaN
+      : Number(contentLength);
+    if (response.status === 200 && (!Number.isFinite(parsedLength) || parsedLength > length)) {
+      throw new Error('Server returned full response instead of HTTP byte range.');
+    }
+    const data = await response.arrayBuffer();
+    const etag = response.headers?.get?.('Etag');
+    return {
+      data,
+      etag: etag && !etag.startsWith('W/') ? etag : undefined,
+      cacheControl: response.headers?.get?.('Cache-Control') || undefined,
+      expires: response.headers?.get?.('Expires') || undefined,
+    };
+  }
+}
+
+/**
+ * Create a PMTiles archive reader backed by HTTP byte-range requests.
+ * Uses the native pmtiles FetchSource in browsers and a fetch-adapter Source
+ * when a custom fetch implementation is supplied (e.g., in tests).
+ * @param {string} url - Same-origin or remote URL of the `.pmtiles` archive.
+ * @param {object} [options] - Optional custom fetch implementation.
+ * @returns {PMTiles} Lazy PMTiles archive reader.
+ */
+export function createPmtilesArchive(url, { fetchImpl } = {}) {
+  const source = fetchImpl && fetchImpl !== globalThis.fetch
+    ? new CustomFetchSource(url, fetchImpl)
+    : new AbortableFetchSource(url);
+  return new PMTiles(source);
+}
 
 /** Validate a default version-8 template. Paint/layout expressions belong to the renderer. */
 export function validateMapStyle(style) {
@@ -63,13 +138,17 @@ export function validateMapMetadata(style, metadata) {
 export function bindMapStyle(template, config) {
   validateMapStyle(template);
   const style = structuredClone(template);
-  style.sources.map.tiles = [config.tileUrlTemplate];
-  if (Object.hasOwn(style, 'glyphs')) style.glyphs = config.glyphUrlTemplate;
+  if (config.tileUrlTemplate) {
+    style.sources.map.tiles = [config.tileUrlTemplate];
+  } else {
+    delete style.sources.map.tiles;
+  }
+  delete style.glyphs;
   return style;
 }
 
-/** Fetch and decode JSON within five seconds, including response-body reads. */
-async function fetchMapJson(url, code, { signal, fetchImpl }) {
+/** Execute an async map operation within five seconds, honoring external cancellation. */
+async function withMapTimeout(operation, code, { signal }) {
   const controller = new AbortController();
   const cancel = () => controller.abort(new MapError('map-cancelled', 'Map loading cancelled.'));
   const timer = setTimeout(() => controller.abort(new MapError(code, 'Map request timed out.')), 5000);
@@ -82,13 +161,15 @@ async function fetchMapJson(url, code, { signal, fetchImpl }) {
       onAbort = () => reject(controller.signal.reason);
       controller.signal.addEventListener('abort', onAbort, { once: true });
     });
-    const request = (async () => {
-      const response = await fetchImpl(url, { signal: controller.signal });
-      if (!response.ok) throw new MapError(code, 'Map resource is unavailable.');
-      return response.json();
-    })();
-    return await Promise.race([request, aborted]);
+    return await Promise.race([operation(controller.signal), aborted]);
   } catch (error) {
+    if (onAbort) {
+      controller.signal.removeEventListener('abort', onAbort);
+      onAbort = undefined;
+    }
+    if (!controller.signal.aborted) {
+      controller.abort(error);
+    }
     if (error instanceof MapError) throw error;
     throw new MapError(code, 'Map resource is unavailable or invalid.', { cause: error });
   } finally {
@@ -98,21 +179,45 @@ async function fetchMapJson(url, code, { signal, fetchImpl }) {
   }
 }
 
+/** Fetch and decode JSON within five seconds, including response-body reads. */
+function fetchMapJson(url, code, { signal, fetchImpl }) {
+  return withMapTimeout(async requestSignal => {
+    const response = await fetchImpl(url, { signal: requestSignal });
+    if (!response.ok) throw new MapError(code, 'Map resource is unavailable.');
+    return response.json();
+  }, code, { signal });
+}
+
+/** Read embedded JSON metadata from a PMTiles archive within five seconds. */
+function fetchArchiveMetadata(archive, { signal }) {
+  return withMapTimeout(async requestSignal => {
+    archive.source?.setDefaultSignal?.(requestSignal);
+    try {
+      return await archive.getMetadata();
+    } finally {
+      archive.source?.setDefaultSignal?.(undefined);
+    }
+  }, 'metadata-unavailable', { signal });
+}
+
 /**
- * Load a same-origin style and preflight local archive metadata before binding.
- * Explicit tile overrides have no metadata URL and do not require that API.
+ * Load a same-origin style and preflight local PMTiles archive metadata before binding.
+ * Explicit HTTP tile overrides have no archive preflight and bind their URL template directly.
  * @param {object} config - Resolved application configuration.
- * @param {object} [options] - Abort signal and optional fetch implementation for tests.
+ * @param {object} [options] - Abort signal, optional PMTiles archive, and fetch implementation for tests.
  * @returns {Promise<object>} Validated, bound Mapbox-compatible style.
  */
-export async function loadMapStyle(config, { signal, fetchImpl = globalThis.fetch } = {}) {
+export async function loadMapStyle(config, { signal, fetchImpl = globalThis.fetch, pmtilesArchive } = {}) {
   if (config.mapErrors.length) {
     throw new MapError('invalid-configuration', `Invalid map configuration: ${config.mapErrors.join(', ')}.`);
   }
-  const options = { signal, fetchImpl };
-  const style = validateMapStyle(await fetchMapJson(`/map-styles/${config.mapStyleFile}`, 'invalid-style', options));
-  if (config.tileMetadataUrl) {
-    validateMapMetadata(style, await fetchMapJson(config.tileMetadataUrl, 'metadata-unavailable', options));
+  const style = validateMapStyle(
+    await fetchMapJson(`/map-styles/${config.mapStyleFile}`, 'invalid-style', { signal, fetchImpl }),
+  );
+  if (config.pmtilesUrl) {
+    const archive = pmtilesArchive ?? createPmtilesArchive(config.pmtilesUrl, { fetchImpl });
+    const metadata = await fetchArchiveMetadata(archive, { signal });
+    validateMapMetadata(style, metadata);
   }
   return bindMapStyle(style, config);
 }

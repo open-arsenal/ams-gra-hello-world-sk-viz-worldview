@@ -53,3 +53,56 @@ export function trackStatusLabel(
 export function isDomeEligible(forceId, entityKind, entityDomain) {
   return forceId === 3 && entityKind === 7 && entityDomain === 1;
 }
+
+/**
+ * Determine whether a telemetry feed should be treated as stale.
+ *
+ * Uses the latest applied telemetry timestamp on the current connection, or
+ * falls back to when the socket opened so a connected-but-silent socket goes
+ * stale once the stale threshold elapses.
+ */
+export function isFeedTelemetryStale({
+  lastPacketAtMs,
+  connectedAtMs,
+  nowMs,
+  staleAfterSeconds = ENTITY_STALE_AFTER_SECONDS,
+}) {
+  const thresholdMs = (
+    Number.isFinite(staleAfterSeconds) && staleAfterSeconds > 0
+      ? staleAfterSeconds
+      : ENTITY_STALE_AFTER_SECONDS
+  ) * 1000;
+
+  if (!Number.isFinite(nowMs)) {
+    return false;
+  }
+
+  const hasPacket = Number.isFinite(lastPacketAtMs);
+  const hasConnection = Number.isFinite(connectedAtMs);
+
+  let referenceMs = null;
+  if (hasPacket && hasConnection) {
+    referenceMs = Math.max(lastPacketAtMs, connectedAtMs);
+  } else if (hasPacket) {
+    referenceMs = lastPacketAtMs;
+  } else if (hasConnection) {
+    referenceMs = connectedAtMs;
+  }
+
+  if (referenceMs === null) {
+    return false;
+  }
+
+  return (nowMs - referenceMs) >= thresholdMs;
+}
+
+/** Resolve the next WebSocket freshness state (`Live` or `Stale`) for connected sockets. */
+export function resolveFeedConnectionState(currentState, feedStale) {
+  if (currentState === 'Live' && feedStale) {
+    return 'Stale';
+  }
+  if (currentState === 'Stale' && !feedStale) {
+    return 'Live';
+  }
+  return currentState;
+}

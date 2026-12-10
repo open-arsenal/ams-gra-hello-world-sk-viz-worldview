@@ -1,25 +1,56 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { bindMapStyle, loadMapStyle, validateMapMetadata, validateMapStyle } from './map-style.js';
+import { bindMapStyle, createPmtilesArchive, loadMapStyle, validateMapMetadata, validateMapStyle } from './map-style.js';
 
 const readStyle = name => JSON.parse(readFileSync(new URL(`../public/map-styles/${name}.json`, import.meta.url), 'utf8'));
-const config = {
-  mapStyleFile: 'world.json', mapErrors: [],
-  tileUrlTemplate: 'http://tiles/world/{z}/{x}/{y}.mvt',
-  tileMetadataUrl: 'http://tiles/world/metadata',
-  glyphUrlTemplate: 'http://glyphs/{fontstack}/{range}.pbf',
+const pmtilesConfig = {
+  mapStyleFile: 'world.json',
+  mapErrors: [],
+  pmtilesUrl: '/tiledata/world.pmtiles',
+  tileUrlTemplate: null,
+};
+const overrideConfig = {
+  mapStyleFile: 'v4.json',
+  mapErrors: [],
+  pmtilesUrl: null,
+  tileUrlTemplate: 'http://tiles/v4/{z}/{x}/{y}.mvt',
 };
 const response = value => ({ ok: true, json: async () => value });
 
-afterEach(() => vi.useRealTimers());
+function mockArchive(metadataOrFn) {
+  let defaultSignal;
+  return {
+    source: {
+      setDefaultSignal(sig) { defaultSignal = sig; },
+      getDefaultSignal() { return defaultSignal; },
+    },
+    getMetadata: vi.fn(typeof metadataOrFn === 'function'
+      ? () => metadataOrFn(defaultSignal)
+      : async () => metadataOrFn),
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 describe('default map style contract', () => {
-  it.each(['world', 'v4'])('binds configured endpoints into the %s style', name => {
+  it.each(['world', 'v4'])('binds explicit HTTP tile templates into the %s style and omits glyphs', name => {
     const template = readStyle(name);
     template.sources.map.tiles = ['https://default.example/tiles/{z}/{x}/{y}.mvt'];
-    const style = bindMapStyle(template, config);
-    expect(style.sources.map.tiles).toEqual([config.tileUrlTemplate]);
-    expect(style.glyphs).toBe(config.glyphUrlTemplate);
+    template.glyphs = 'https://default.example/fonts/{fontstack}/{range}.pbf';
+    const style = bindMapStyle(template, overrideConfig);
+    expect(style.sources.map.tiles).toEqual([overrideConfig.tileUrlTemplate]);
+    expect(style.glyphs).toBeUndefined();
+  });
+
+  it.each(['world', 'v4'])('clears static tile templates in direct PMTiles mode for %s', name => {
+    const template = readStyle(name);
+    template.sources.map.tiles = ['https://default.example/tiles/{z}/{x}/{y}.mvt'];
+    const style = bindMapStyle(template, pmtilesConfig);
+    expect(style.sources.map.tiles).toBeUndefined();
+    expect(style.glyphs).toBeUndefined();
   });
 
   it.each([
@@ -64,61 +95,129 @@ describe('default map style contract', () => {
 });
 
 describe('optional style loading', () => {
-  it('preflights archive layers without treating embedded GeoJSON as archive data', async () => {
+  it('preflights PMTiles archive layers without treating embedded GeoJSON as archive data', async () => {
     const template = readStyle('world');
     const fetchImpl = vi.fn(async url => {
       if (url === '/map-styles/world.json') return response(template);
-      if (url === config.tileMetadataUrl) return response({ vector_layers: [
-        { id: 'countries' }, { id: 'geolines' }, { id: 'centroids' },
-      ] });
       throw new Error(`Unexpected URL: ${url}`);
     });
-    const style = await loadMapStyle(config, { fetchImpl });
-    expect(fetchImpl.mock.calls.map(([url]) => url)).toContain(config.tileMetadataUrl);
-    expect(style.sources).toEqual({
-      ...template.sources,
-      map: { ...template.sources.map, tiles: [config.tileUrlTemplate] },
+    const pmtilesArchive = mockArchive({
+      vector_layers: [{ id: 'countries' }, { id: 'geolines' }, { id: 'centroids' }],
     });
+    const style = await loadMapStyle(pmtilesConfig, { fetchImpl, pmtilesArchive });
+    expect(pmtilesArchive.getMetadata).toHaveBeenCalledTimes(1);
+    expect(pmtilesArchive.source.getDefaultSignal()).toBeUndefined();
+    expect(style.sources).toEqual(template.sources);
     expect(style.layers).toEqual(template.layers);
   });
 
-  it('does not impose a metadata API on explicit tile overrides', async () => {
+  it('sends HTTP Range requests when preflighting a PMTiles archive via fetchImpl', async () => {
+    const template = readStyle('world');
+    const fetchImpl = vi.fn(async (url, opts) => {
+      if (url === '/map-styles/world.json') return response(template);
+      if (url === '/tiledata/world.pmtiles') {
+        expect(opts.headers.Range).toMatch(/^bytes=0-/);
+        return { ok: false, status: 404 };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    await expect(loadMapStyle(pmtilesConfig, { fetchImpl }))
+      .rejects.toMatchObject({ code: 'metadata-unavailable' });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not impose archive preflight on explicit HTTP tile overrides', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(response(readStyle('v4')));
-    const style = await loadMapStyle({ ...config, mapStyleFile: 'v4.json', tileMetadataUrl: null }, { fetchImpl });
+    const style = await loadMapStyle(overrideConfig, { fetchImpl });
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/map-styles/v4.json']);
-    expect(style.glyphs).toBe(config.glyphUrlTemplate);
+    expect(style.sources.map.tiles).toEqual([overrideConfig.tileUrlTemplate]);
+    expect(style.glyphs).toBeUndefined();
   });
 
   it('rejects invalid configuration without making requests', async () => {
     const fetchImpl = vi.fn();
-    await expect(loadMapStyle({ ...config, mapErrors: ['invalid-map-file'] }, { fetchImpl }))
+    await expect(loadMapStyle({ ...pmtilesConfig, mapErrors: ['invalid-map-source'] }, { fetchImpl }))
       .rejects.toMatchObject({ code: 'invalid-configuration' });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it.each([
     ['missing style', 'invalid-style', () => ({ ok: false })],
-    ['offline archive', 'metadata-unavailable', () => Promise.reject(new Error('offline'))],
     ['malformed style JSON', 'invalid-style', () => ({ ok: true, json: () => Promise.reject(new SyntaxError('invalid JSON')) })],
   ])('reports %s as a map failure', async (_, code, result) => {
-    const fetchImpl = vi.fn();
-    if (code === 'metadata-unavailable') fetchImpl.mockResolvedValueOnce(response(readStyle('world')));
-    fetchImpl.mockImplementationOnce(result);
-    await expect(loadMapStyle(config, { fetchImpl })).rejects.toMatchObject({ code });
+    const fetchImpl = vi.fn().mockImplementationOnce(result);
+    await expect(loadMapStyle(pmtilesConfig, { fetchImpl })).rejects.toMatchObject({ code });
+  });
+
+  it('reports offline PMTiles archive as metadata-unavailable', async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(response(readStyle('world')));
+    const pmtilesArchive = mockArchive(() => Promise.reject(new Error('offline')));
+    await expect(loadMapStyle(pmtilesConfig, { fetchImpl, pmtilesArchive }))
+      .rejects.toMatchObject({ code: 'metadata-unavailable' });
   });
 
   it.each(['style', 'metadata', 'body'])('times out stalled %s reads and aborts them after five seconds', async stage => {
     vi.useFakeTimers();
     const fetchImpl = vi.fn();
-    if (stage === 'metadata') fetchImpl.mockResolvedValueOnce(response(readStyle('world')));
-    fetchImpl.mockImplementationOnce(() => stage === 'body'
-      ? { ok: true, json: () => new Promise(() => {}) } : new Promise(() => {}));
+    let capturedMetadataSignal;
+    let pmtilesArchive;
+    if (stage === 'metadata') {
+      fetchImpl.mockResolvedValueOnce(response(readStyle('world')));
+      pmtilesArchive = mockArchive(sig => {
+        capturedMetadataSignal = sig;
+        return new Promise(() => {});
+      });
+    } else {
+      fetchImpl.mockImplementationOnce(() => stage === 'body'
+        ? { ok: true, json: () => new Promise(() => {}) } : new Promise(() => {}));
+    }
     const code = stage === 'metadata' ? 'metadata-unavailable' : 'invalid-style';
-    const assertion = expect(loadMapStyle(config, { fetchImpl })).rejects.toMatchObject({ code });
+    const assertion = expect(loadMapStyle(pmtilesConfig, { fetchImpl, pmtilesArchive })).rejects.toMatchObject({ code });
     await vi.advanceTimersByTimeAsync(5000);
     await assertion;
-    expect(fetchImpl.mock.lastCall[1].signal.aborted).toBe(true);
+    if (stage === 'metadata') {
+      expect(capturedMetadataSignal.aborted).toBe(true);
+    } else {
+      expect(fetchImpl.mock.lastCall[1].signal.aborted).toBe(true);
+    }
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps the aborted signal active across multi-step PMTiles metadata reads and clears it once settled', async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(response(readStyle('world')));
+    let onStep1Entered;
+    const step1Entered = new Promise(resolve => { onStep1Entered = resolve; });
+    let resolveStep1;
+    let onMetadataSettled;
+    const metadataSettled = new Promise(resolve => { onMetadataSettled = resolve; });
+    let step2Signal;
+    let defaultSignal;
+    const pmtilesArchive = {
+      source: {
+        setDefaultSignal(sig) {
+          defaultSignal = sig;
+          if (sig === undefined) onMetadataSettled?.();
+        },
+        getDefaultSignal() { return defaultSignal; },
+      },
+      async getMetadata() {
+        onStep1Entered();
+        await new Promise(resolve => { resolveStep1 = resolve; });
+        step2Signal = defaultSignal;
+        throw new Error('aborted');
+      },
+    };
+
+    const controller = new AbortController();
+    const pending = loadMapStyle(pmtilesConfig, { fetchImpl, signal: controller.signal, pmtilesArchive });
+    await step1Entered;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'map-cancelled' });
+
+    resolveStep1();
+    await metadataSettled;
+    expect(step2Signal?.aborted).toBe(true);
+    expect(pmtilesArchive.source.getDefaultSignal()).toBeUndefined();
   });
 
   it.each([true, false])('cancels pending loading (already aborted: %s) without leaving timers', async alreadyAborted => {
@@ -126,12 +225,95 @@ describe('optional style loading', () => {
     const controller = new AbortController();
     const fetchImpl = vi.fn().mockImplementation(() => new Promise(() => {}));
     if (alreadyAborted) controller.abort();
-    const assertion = expect(loadMapStyle(config, { fetchImpl, signal: controller.signal }))
+    const assertion = expect(loadMapStyle(pmtilesConfig, { fetchImpl, signal: controller.signal }))
       .rejects.toMatchObject({ code: 'map-cancelled' });
     controller.abort();
     await assertion;
     expect(vi.getTimerCount()).toBe(0);
     if (alreadyAborted) expect(fetchImpl).not.toHaveBeenCalled();
     else expect(fetchImpl.mock.lastCall[1].signal.aborted).toBe(true);
+  });
+
+  it('aborts the request signal when metadata preflight fails early (e.g. HTTP 200 full response)', async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(response(readStyle('world')));
+    let capturedSignal;
+    const pmtilesArchive = mockArchive(sig => {
+      capturedSignal = sig;
+      return Promise.reject(new Error('Server returned full response instead of HTTP byte range.'));
+    });
+
+    await expect(loadMapStyle(pmtilesConfig, { fetchImpl, pmtilesArchive }))
+      .rejects.toMatchObject({ code: 'metadata-unavailable' });
+    expect(capturedSignal.aborted).toBe(true);
+  });
+});
+
+describe('PMTiles HTTP range source adapters', () => {
+  it('reads 206 byte ranges via custom fetchImpl, preserves strong ETags, and ignores weak ETags', async () => {
+    const payload = new Uint8Array([1, 2, 3, 4]).buffer;
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 206,
+        headers: new Headers({ Etag: '"strong-1"', 'Cache-Control': 'public, max-age=3600' }),
+        arrayBuffer: async () => payload,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 206,
+        headers: new Headers({ Etag: 'W/"weak-2"' }),
+        arrayBuffer: async () => payload,
+      });
+
+    const archive = createPmtilesArchive('/tiledata/world.pmtiles', { fetchImpl });
+    expect(archive.source.getKey()).toBe('/tiledata/world.pmtiles');
+
+    const strong = await archive.source.getBytes(0, 4);
+    expect(fetchImpl).toHaveBeenNthCalledWith(1, '/tiledata/world.pmtiles', expect.objectContaining({
+      headers: { Range: 'bytes=0-3' },
+    }));
+    expect(strong.data).toBe(payload);
+    expect(strong.etag).toBe('"strong-1"');
+    expect(strong.cacheControl).toBe('public, max-age=3600');
+
+    const weak = await archive.source.getBytes(4, 4);
+    expect(weak.etag).toBeUndefined();
+  });
+
+  it.each([
+    ['missing Content-Length', {}],
+    ['oversized Content-Length', { 'Content-Length': '99999' }],
+    ['non-numeric Content-Length', { 'Content-Length': 'not-a-number' }],
+  ])('rejects HTTP 200 full responses with %s', async (_, headers) => {
+    const fetchImpl = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers(headers),
+      arrayBuffer: async () => new ArrayBuffer(16),
+    });
+    const archive = createPmtilesArchive('/tiledata/world.pmtiles', { fetchImpl });
+    await expect(archive.source.getBytes(0, 127))
+      .rejects.toThrow('Server returned full response instead of HTTP byte range.');
+  });
+
+  it('forwards defaultSignal through AbortableFetchSource and prefers explicit signals', async () => {
+    const payload = new Uint8Array([9, 8, 7]).buffer;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 206,
+      headers: new Headers({ 'Content-Length': '3', Etag: '"v1"' }),
+      arrayBuffer: async () => payload,
+    });
+
+    const archive = createPmtilesArchive('/tiledata/world.pmtiles');
+    const defaultController = new AbortController();
+    const explicitController = new AbortController();
+
+    archive.source.setDefaultSignal(defaultController.signal);
+    await archive.source.getBytes(0, 3);
+    expect(fetchSpy.mock.calls[0][1].signal).toBe(defaultController.signal);
+
+    await archive.source.getBytes(0, 3, explicitController.signal);
+    expect(fetchSpy.mock.calls[1][1].signal).toBe(explicitController.signal);
   });
 });

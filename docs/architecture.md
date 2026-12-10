@@ -8,30 +8,19 @@ Worldview is a CesiumJS-based 3D situational awareness viewer that renders DIS
 ```mermaid
 flowchart TD
     G[Graupel :21400] -->|WebSocket /ws proxy| W[Worldview Client<br>nginx :21500]
-    B[Browser] <-->|HTTP + WebSocket /ws :21500| W
-    B -->|HTTP :21501| T[Tileserver<br>go-pmtiles :21501]
+    B[Browser] <-->|HTTP + Range /tiledata/*.pmtiles + WebSocket /ws :21500| W
 ```
 
-- **Client**: Vite-built CesiumJS frontend served by nginx.
-  Nginx reverse-proxies `/ws` requests to Graupel on port `21400` (using `GRAUPEL_UPSTREAM`, `host.containers.internal:21400`, or `169.254.1.2:21400` fallback), so the browser connects over same-origin `/ws` by default.
+- **Client & Static Archive Server**: Vite-built CesiumJS frontend served by a single Nginx container on port `21500`.
+  Nginx reverse-proxies `/ws` requests to Graupel on port `21400` (using `GRAUPEL_UPSTREAM`, `host.containers.internal:21400`, `host.docker.internal:21400`, or `169.254.1.2:21400` fallback), so the browser connects over same-origin `/ws` by default.
+  Nginx also serves `/tiledata/*.pmtiles` directly via HTTP Byte-Range requests (`206 Partial Content`, `gzip off`). The default MapLibre `world.pmtiles` archive (about 3.65 MiB) is baked into `/usr/share/nginx/html/tiledata/world.pmtiles` inside the image; operators can optionally bind-mount custom archives (such as Protomaps `v4.pmtiles`) at `/usr/share/nginx/html/tiledata:ro`.
   Receives multiplexed CZML entity state and UCI perceived-state messages (in OMS LA CAL JSON format) via
   WebSocket from Graupel, applies dead reckoning extrapolation per frame, and
   renders tracks with trails, labels, RF pulse animations, UCI platform health,
   specific UCI subsystem metric rows, UCI operator alert popups, and UCI RF signal report
   log entries.
-
-- **Tileserver**: `go-pmtiles` service serving local map archives
-  over HTTP with CORS enabled. Host `./tiledata` mounts at `/tiledata`. The default
-  MapLibre `world.pmtiles` archive (about 4 MB) is baked into the client image and
-  seeded automatically into `/tiledata/world.pmtiles` at startup. Optional Protomaps
-  `v4.pmtiles` archives are also supported.
-  Its health check reads the selected archive. The client can start if it fails.
-- **Map loading**: `src/map-style.js` loads the selected style, checks local map
-  metadata and sets the configured tile and font URLs. `src/map.js` starts the
-  map renderer with a timeout and handles map-layer removal and request
-  cancellation. `src/main.js` starts the live feed without waiting for the map.
-  The Cesium `baseLayer` API supplies the grid; no external map or terrain service
-  is required.
+- **Map loading**: `src/map-style.js` loads the selected style, reads embedded archive metadata from the configured PMTiles source (`WORLDVIEW_MAP_SOURCE`, defaulting to `/tiledata/world.pmtiles`, or a remote `http(s)://` archive URL) via `pmtiles`, and validates required source layers. `src/mvt-imagery-provider.js` reads vector tiles directly via `PMTiles.getZxy` (or an explicit `WORLDVIEW_TILE_URL_TEMPLATE` HTTP override) and renders them onto 512×512 2D canvases using browser fonts (no `.pbf` glyph pipeline required). `src/map.js` starts the map renderer with a timeout and handles map-layer removal and request cancellation. `src/main.js` starts the live feed without waiting for the map.
+  The Cesium `baseLayer` API supplies the grid; no external map, tile server, or terrain service is required.
 
 ## Data flow
 
@@ -49,9 +38,10 @@ flowchart TD
 4. Between CZML packets, each entity's position is extrapolated at render
    framerate using the DIS DR algorithm (e.g. FPW, RVW; world frame). Body-frame models (DRM 6-9) are currently unsupported and fall back to static rendering.
 5. Convergence smoothing blends the visual position toward the new DR path to eliminate jumps on packet arrival.
-6. Worldview loads a JSON style from its own web server. For local maps, it checks
-   that the tile server lists the layers the style needs, then adds the map above
-   the grid. Setting `WORLDVIEW_TILE_URL_TEMPLATE` skips the layer check.
+6. Worldview loads a JSON style from its own web server. When using a PMTiles
+   archive (local or remote `http(s)://`), it reads the archive's embedded
+   metadata to verify it lists the layers the style needs, then adds the map
+   above the grid. Setting `WORLDVIEW_TILE_URL_TEMPLATE` skips the layer check.
 7. A reported map failure removes only the map layer and destroys its provider.
    The grid, entities, camera and live feed remain active. Map errors appear in
    a compact corner message. While the map is active, that corner shows its
@@ -64,12 +54,7 @@ All operational configuration is injected at container startup via environment
 variables (`WORLDVIEW_*`). See [Configuration](configuration.md) for the
 complete reference and [Contracts](contracts.md) for external interfaces.
 
-The nginx entrypoint script `docker/40-runtime-config.sh` writes
-`runtime-config.js` and `/etc/nginx/conf.d/default.conf` from environment
-variables at container startup. When variables are unset, the browser client
-derives defaults from the page origin (connecting to same-origin `/ws` for the
-Graupel stream) and Nginx routes `/ws` to the discovered container host gateway
-on port `21400`.
+The Nginx entrypoint script `docker/40-runtime-config.sh` runs as non-root UID `101` (`nginx`) and writes `/tmp/runtime-config.js` (served at `/runtime-config.js` with `Cache-Control: no-store` while `/usr/share/nginx/html` remains read-only) and `/etc/nginx/conf.d/default.conf` (listening on container port `8080`) from environment variables at container startup. When variables are unset, the browser client derives defaults from the page origin (connecting to same-origin `/ws` for the Graupel stream) and Nginx routes `/ws` to the discovered container host gateway on port `21400`.
 
 ## Entity lifecycle
 

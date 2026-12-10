@@ -1,7 +1,8 @@
 # Worldview
 #
-# Runs the published Worldview client image and Tileserver. Local source
-# builds use the compose.build.yaml overlay via `make compose-build-up`.
+# Runs the published Worldview client image (single-container Nginx serving the
+# CesiumJS app and baked-in /tiledata/world.pmtiles via HTTP Byte-Range reads).
+# Local source builds use the compose.build.yaml overlay via `make compose-build-up`.
 #
 # For source-mounted development, use the dev overlay (compose.dev.yaml).
 
@@ -9,20 +10,27 @@ services:
   cesiumjs-client:
     image: registry.gitlab.com/open-arsenal/ams-gra/hello-world-sk/viz/worldview:latest
     ports:
-      - "${WORLDVIEW_CLIENT_PORT:-21500}:80"
+      - "${WORLDVIEW_BIND_IP:-127.0.0.1}:${WORLDVIEW_CLIENT_PORT:-21500}:8080"
     extra_hosts:
       - "host.containers.internal:host-gateway"
-    volumes:
-      - ./tiledata:/tiledata:z
+    # Optional: bind-mount a custom tiledata directory or single archive file
+    # containing e.g. v4.pmtiles and set WORLDVIEW_MAP_STYLE=v4.json +
+    # WORLDVIEW_MAP_SOURCE=/tiledata/v4.pmtiles (or point WORLDVIEW_MAP_SOURCE at
+    # an https:// S3/GCS-hosted PMTiles URL). Note: mounting the whole directory
+    # shadows the baked-in world.pmtiles; mount a single file to keep both available.
+    # volumes:
+    #   - ./tiledata:/usr/share/nginx/html/tiledata:ro,z
+    #   # or: - ./tiledata/v4.pmtiles:/usr/share/nginx/html/tiledata/v4.pmtiles:ro,z
     environment:
       # Optional explicit endpoint overrides. Leave unset to let the browser
-      # derive host/protocol defaults from the page origin (same-origin /ws).
+      # derive host/protocol defaults from the page origin (same-origin /ws and /tiledata/world.pmtiles).
       GRAUPEL_UPSTREAM: ${GRAUPEL_UPSTREAM:-}
       WORLDVIEW_WS_URL: ${WORLDVIEW_WS_URL:-}
       WORLDVIEW_MAP_STYLE: ${WORLDVIEW_MAP_STYLE:-world.json}
-      WORLDVIEW_MAP_FILE: ${WORLDVIEW_MAP_FILE:-/tiledata/world.pmtiles}
+      WORLDVIEW_MAP_SOURCE: ${WORLDVIEW_MAP_SOURCE:-}
+      # Deprecated alias for WORLDVIEW_MAP_SOURCE (retained for compatibility).
+      WORLDVIEW_MAP_FILE: ${WORLDVIEW_MAP_FILE:-}
       WORLDVIEW_TILE_URL_TEMPLATE: ${WORLDVIEW_TILE_URL_TEMPLATE:-}
-      WORLDVIEW_GLYPH_URL_TEMPLATE: ${WORLDVIEW_GLYPH_URL_TEMPLATE:-}
       WORLDVIEW_OWNSHIP_DIS_ENTITY_ID: ${WORLDVIEW_OWNSHIP_DIS_ENTITY_ID:-1}
       WORLDVIEW_SIM_CENTER_LAT: ${WORLDVIEW_SIM_CENTER_LAT:-36.0143}
       WORLDVIEW_SIM_CENTER_LON: ${WORLDVIEW_SIM_CENTER_LON:--75.6676}
@@ -34,27 +42,9 @@ services:
       WORLDVIEW_RAY_TTL_MS: ${WORLDVIEW_RAY_TTL_MS:-500}
       WORLDVIEW_UCI_HEALTH_STALE_SECONDS: ${WORLDVIEW_UCI_HEALTH_STALE_SECONDS:-15}
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/ready"]
       interval: 10s
       timeout: 3s
-      retries: 3
-      start_period: 10s
-    restart: unless-stopped
-
-  tileserver:
-    image: docker.io/protomaps/go-pmtiles:v1.30.1
-    depends_on:
-      - cesiumjs-client
-    ports:
-      - "${WORLDVIEW_TILESERVER_PORT:-21501}:8080"
-    volumes:
-      - ./tiledata:/tiledata:ro,z
-    command: serve /tiledata --cors=*
-    # Archive availability is diagnostic only; the client has no tileserver dependency.
-    healthcheck:
-      test: ["CMD", "/go-pmtiles", "show", "${WORLDVIEW_MAP_FILE:-/tiledata/world.pmtiles}"]
-      interval: 30s
-      timeout: 5s
       retries: 3
       start_period: 10s
     restart: unless-stopped
