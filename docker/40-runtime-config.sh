@@ -13,13 +13,27 @@ emit_entry() {
   fi
 }
 
-# Map values must remain invalid rather than having CR/LF silently stripped.
+# Style filename values must remain invalid rather than having CR/LF silently stripped.
 # Full filename/path validation belongs to the browser resolver.
 emit_map_entry() {
   case "$2" in
     *[!a-zA-Z0-9._/-]*) emit_entry "$1" '!invalid-map-value!' ;;
     *) emit_entry "$1" "$2" ;;
   esac
+}
+
+# Map source accepts root-relative paths and http(s):// URLs (including query strings),
+# while rejecting control characters and whitespace rather than silently stripping them.
+emit_map_source_entry() {
+  if [ -z "$2" ]; then
+    return 0
+  fi
+  cleaned="$(printf '%s' "$2" | LC_ALL=C tr -d '\000-\040\177')"
+  if [ "$cleaned" != "$2" ]; then
+    emit_entry "$1" '!invalid-map-value!'
+  else
+    emit_entry "$1" "$2"
+  fi
 }
 
 resolve_graupel_upstream() {
@@ -61,32 +75,23 @@ resolve_graupel_upstream() {
     return 0
   fi
 
+  if getent hosts host.docker.internal >/dev/null 2>&1; then
+    printf '%s\n' "host.docker.internal:21400"
+    return 0
+  fi
+
   printf '%s\n' "169.254.1.2:21400"
 }
 
-tiledata_dir="${WORLDVIEW_TILEDATA_DIR:-/tiledata}"
-bundled_world_pmtiles="${WORLDVIEW_BUNDLED_WORLD_PMTILES:-/opt/worldview/tiledata/world.pmtiles}"
-
-if [ -d "$tiledata_dir" ] && [ ! -e "$tiledata_dir/world.pmtiles" ] && [ -f "$bundled_world_pmtiles" ]; then
-  tmp_world_pmtiles="$tiledata_dir/.world.pmtiles.tmp.$$"
-  if cp "$bundled_world_pmtiles" "$tmp_world_pmtiles" 2>/dev/null &&
-     mv "$tmp_world_pmtiles" "$tiledata_dir/world.pmtiles" 2>/dev/null; then
-    :
-  else
-    rm -f "$tmp_world_pmtiles" 2>/dev/null || true
-    printf '%s\n' "40-runtime-config.sh: warning: could not seed $tiledata_dir/world.pmtiles from $bundled_world_pmtiles" >&2
-  fi
-fi
-
-output_path="${WORLDVIEW_RUNTIME_CONFIG_PATH:-/usr/share/nginx/html/runtime-config.js}"
+output_path="${WORLDVIEW_RUNTIME_CONFIG_PATH:-/tmp/runtime-config.js}"
 
 {
   echo 'window.__WORLDVIEW_CONFIG__ = {'
   emit_entry 'WORLDVIEW_WS_URL' "${WORLDVIEW_WS_URL:-}"
   emit_map_entry 'WORLDVIEW_MAP_STYLE' "${WORLDVIEW_MAP_STYLE:-}"
-  emit_map_entry 'WORLDVIEW_MAP_FILE' "${WORLDVIEW_MAP_FILE:-}"
+  emit_map_source_entry 'WORLDVIEW_MAP_SOURCE' "${WORLDVIEW_MAP_SOURCE:-}"
+  emit_map_source_entry 'WORLDVIEW_MAP_FILE' "${WORLDVIEW_MAP_FILE:-}"
   emit_entry 'WORLDVIEW_TILE_URL_TEMPLATE' "${WORLDVIEW_TILE_URL_TEMPLATE:-}"
-  emit_entry 'WORLDVIEW_GLYPH_URL_TEMPLATE' "${WORLDVIEW_GLYPH_URL_TEMPLATE:-}"
   emit_entry 'WORLDVIEW_OWNSHIP_DIS_ENTITY_ID' "${WORLDVIEW_OWNSHIP_DIS_ENTITY_ID:-}"
   emit_entry 'WORLDVIEW_SIM_CENTER_LAT' "${WORLDVIEW_SIM_CENTER_LAT:-}"
   emit_entry 'WORLDVIEW_SIM_CENTER_LON' "${WORLDVIEW_SIM_CENTER_LON:-}"
@@ -108,8 +113,13 @@ if [ -n "${WORLDVIEW_NGINX_CONF_PATH:-}" ] || { [ -d "$nginx_conf_dir" ] && [ -w
   ipv6_listen_directive=""
   if [ -f "${WORLDVIEW_IF_INET6_PATH:-/proc/net/if_inet6}" ]; then
     ipv6_listen_directive="
-    listen  [::]:80;"
+    listen  [::]:8080;"
   fi
+  security_headers_server='    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Content-Security-Policy "base-uri '\''self'\''; frame-ancestors '\''self'\''; object-src '\''none'\''" always;'
+  security_headers_loc=$(printf '%s\n' "${security_headers_server}" | sed 's/^/    /')
   cat > "$nginx_conf_path" <<EOF
 map \$http_upgrade \$connection_upgrade {
     default upgrade;
@@ -117,12 +127,55 @@ map \$http_upgrade \$connection_upgrade {
 }
 
 server {
-    listen       80;${ipv6_listen_directive}
+    listen       8080;${ipv6_listen_directive}
     server_name  localhost;
+    server_tokens off;
+
+${security_headers_server}
+
+    location = /health {
+        access_log off;
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+${security_headers_loc}
+        return 200 '{"status":"ok"}';
+    }
+
+    location = /ready {
+        access_log off;
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+${security_headers_loc}
+        return 200 '{"status":"ready"}';
+    }
+
+    location = /status {
+        access_log off;
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+${security_headers_loc}
+        return 200 '{"service":"worldview","status":"ready","ready":true}';
+    }
+
+    location = /runtime-config.js {
+        alias /tmp/runtime-config.js;
+        add_header Cache-Control "no-store" always;
+${security_headers_loc}
+    }
 
     location / {
         root   /usr/share/nginx/html;
         index  index.html index.htm;
+    }
+
+    # Serve PMTiles archives directly via HTTP Byte-Range requests (206 Partial Content).
+    # Disable gzip so Content-Length, ETag (strong), and byte offsets stay exact.
+    location ^~ /tiledata/ {
+        root   /usr/share/nginx/html;
+        gzip   off;
+        default_type application/octet-stream;
+        add_header Cache-Control "public, max-age=3600";
+${security_headers_loc}
     }
 
     location /ws {
@@ -138,6 +191,7 @@ server {
 
     error_page   500 502 503 504  /50x.html;
     location = /50x.html {
+        internal;
         root   /usr/share/nginx/html;
     }
 }

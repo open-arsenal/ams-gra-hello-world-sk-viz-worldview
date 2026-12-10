@@ -4,9 +4,9 @@ import { v5 as uuidv5 } from 'uuid';
 const RUNTIME_KEYS = {
   wsUrl: 'WORLDVIEW_WS_URL',
   mapStyleFile: 'WORLDVIEW_MAP_STYLE',
+  mapSource: 'WORLDVIEW_MAP_SOURCE',
   mapFile: 'WORLDVIEW_MAP_FILE',
   tileUrlTemplate: 'WORLDVIEW_TILE_URL_TEMPLATE',
-  glyphUrlTemplate: 'WORLDVIEW_GLYPH_URL_TEMPLATE',
   ownshipDisEntityId: 'WORLDVIEW_OWNSHIP_DIS_ENTITY_ID',
   simCenterLat: 'WORLDVIEW_SIM_CENTER_LAT',
   simCenterLon: 'WORLDVIEW_SIM_CENTER_LON',
@@ -25,14 +25,13 @@ export function defaultAppConfig(hostname, protocol = 'http:', host) {
   const safeOriginHost = host || safeHost;
   const secureOrigin = protocol === 'https:';
   const wsScheme = secureOrigin ? 'wss' : 'ws';
-  const httpScheme = secureOrigin ? 'https' : 'http';
 
   return {
     wsUrl: `${wsScheme}://${safeOriginHost}/ws`,
     mapStyleFile: 'world.json',
+    mapSource: '/tiledata/world.pmtiles',
     mapFile: '/tiledata/world.pmtiles',
-    tileUrlTemplate: `${httpScheme}://${safeHost}:21501/world/{z}/{x}/{y}.mvt`,
-    glyphUrlTemplate: `${httpScheme}://${safeHost}:21500/fonts/{fontstack}/{range}.pbf`,
+    tileUrlTemplate: null,
     ownshipDisEntityId: 1,
     simCenterLat: 36.0143,
     simCenterLon: -75.6676,
@@ -61,11 +60,47 @@ export function pickStringValue(runtimeConfig, runtimeKey) {
   return null;
 }
 
-/** New map settings are exact filenames, not trimmed endpoint overrides. */
+/** Validate strict style filename settings (no whitespace or path separators). */
 function mapSetting(value, fallback, pattern, maxLength) {
   if (value === undefined || value === '') return fallback;
   return typeof value === 'string' && value.length <= maxLength
     && value.trim() === value && pattern.test(value) ? value : null;
+}
+
+/**
+ * Validate a PMTiles map source accepting either a clean root-relative URL path
+ * (e.g. `/tiledata/world.pmtiles`, `/tiledata/regions/us/v4.pmtiles`) or an
+ * explicit `http://` / `https://` URL (e.g. S3/GCS hosted `v4.pmtiles`).
+ */
+function resolveMapSource(value, fallback) {
+  if (value === undefined || value === '') return fallback;
+  if (typeof value !== 'string' || value.length > 2048) return null;
+  if (value.trim() !== value || /[\u0000-\u001F\u007F\s]/.test(value)) return null;
+
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const parsed = new URL(value);
+      return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+        && parsed.hostname
+        && !parsed.username
+        && !parsed.password
+        ? value
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  if (value.startsWith('/') && !value.startsWith('//')) {
+    if (value.includes('\\') || /%5c/i.test(value)) return null;
+    const normalized = value.replace(/%2f/gi, '/');
+    if (normalized.startsWith('//')) return null;
+    const segments = normalized.split(/[/?#]/);
+    if (segments.some(seg => seg.replace(/%2e/gi, '.') === '..')) return null;
+    return value;
+  }
+
+  return null;
 }
 
 /** Resolve runtime config with validation and built-in fallbacks. */
@@ -83,23 +118,20 @@ export function resolveAppConfig(options = {}) {
 
   const mapStyleFile = mapSetting(runtimeConfig[RUNTIME_KEYS.mapStyleFile], defaults.mapStyleFile,
     /^[A-Za-z0-9._-]+\.json$/, 64);
-  const mapFile = mapSetting(runtimeConfig[RUNTIME_KEYS.mapFile], defaults.mapFile,
-    /^\/tiledata\/[A-Za-z0-9._-]+\.pmtiles$/, '/tiledata/'.length + 128);
+  const rawMapSource = runtimeConfig[RUNTIME_KEYS.mapSource] !== undefined
+    && runtimeConfig[RUNTIME_KEYS.mapSource] !== ''
+    ? runtimeConfig[RUNTIME_KEYS.mapSource]
+    : runtimeConfig[RUNTIME_KEYS.mapFile];
+  const mapSource = resolveMapSource(rawMapSource, defaults.mapSource);
   const mapErrors = [];
   if (mapStyleFile === null) mapErrors.push('invalid-map-style');
-  if (mapFile === null) mapErrors.push('invalid-map-file');
+  if (mapSource === null) mapErrors.push('invalid-map-source');
 
   const tileOverride = pickStringValue(runtimeConfig, RUNTIME_KEYS.tileUrlTemplate);
-  // An invalid file disables mapping via mapErrors; it never becomes a request path.
-  const archiveName = (mapFile ?? defaults.mapFile).slice('/tiledata/'.length, -'.pmtiles'.length);
-  const tileBase = new URL(defaults.tileUrlTemplate).origin;
-  const tileUrlTemplate = tileOverride ?? `${tileBase}/${archiveName}/{z}/{x}/{y}.mvt`;
-  const tileMetadataUrl = !tileOverride && mapFile ? `${tileBase}/${archiveName}/metadata` : null;
-
-  const glyphUrlTemplate = pickStringValue(
-    runtimeConfig,
-    RUNTIME_KEYS.glyphUrlTemplate,
-  ) ?? defaults.glyphUrlTemplate;
+  // Explicit HTTP tile templates bypass direct PMTiles range loading.
+  // An invalid mapSource disables mapping via mapErrors; it never becomes a request path.
+  const tileUrlTemplate = tileOverride ?? defaults.tileUrlTemplate;
+  const pmtilesUrl = !tileOverride && mapSource ? mapSource : null;
 
   const ownshipDisEntityId = parseIntegerWithFallback(
     pickStringValue(runtimeConfig, RUNTIME_KEYS.ownshipDisEntityId),
@@ -186,11 +218,11 @@ export function resolveAppConfig(options = {}) {
   return {
     wsUrl,
     mapStyleFile,
-    mapFile,
+    mapSource,
+    mapFile: mapSource,
     mapErrors,
-    tileMetadataUrl,
+    pmtilesUrl,
     tileUrlTemplate,
-    glyphUrlTemplate,
     ownshipDisEntityId,
     simCenterLat,
     simCenterLon,

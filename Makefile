@@ -20,7 +20,7 @@ else
 EXEC :=
 endif
 
-CONTAINER_RT := $(shell command -v podman 2>/dev/null || command -v docker 2>/dev/null)
+CONTAINER_RT ?= $(or $(shell command -v podman 2>/dev/null || command -v docker 2>/dev/null),podman)
 CONTAINER_FORMAT_ARG := $(if $(findstring podman,$(CONTAINER_RT)),--format docker,)
 
 # Command Definitions
@@ -31,13 +31,12 @@ CMD_CHECK_FAST      := npm run lint
 CMD_DOC             := npm run docs
 CMD_CHECK           := $(CMD_CHECK_FAST) && $(CMD_DOC)
 CMD_FMT             := npx eslint --fix src
-CMD_AUDIT           := npm audit || true
-CMD_LICENSES        := npx license-checker --production --out THIRD_PARTY_LICENSES.html --customPath /dev/null
+CMD_AUDIT           := npm audit --omit=dev
+CMD_LICENSES        := npx license-checker-rseidelsohn --production --out THIRD_PARTY_LICENSES.html --customPath /dev/null
 DISALLOWED_LICENSES := GPL-2.0-only;GPL-3.0-only;AGPL-3.0-only;SSPL-1.0;EUPL-1.1;EUPL-1.2
-FONT_ZIP_SHA256     := 3a7a6c2dcd940a840aa6ffac8f39758252a667a0b329945b071fb44bf00e7f47
 
-# ---- Dependency & Font Management ----
-.PHONY: ensure-deps ensure-fonts
+# ---- Dependency Management ----
+.PHONY: ensure-deps
 
 ensure-deps:
 	@if [ ! -d "node_modules" ]; then \
@@ -53,30 +52,11 @@ ensure-deps:
 		fi; \
 	fi
 
-ensure-fonts:
-	@if [ ! -d "public/fonts" ] || [ -z "$$(ls -A public/fonts 2>/dev/null)" ]; then \
-		if [ -d "/build/public/fonts" ] && [ -n "$$(ls -A /build/public/fonts 2>/dev/null)" ]; then \
-			echo "Reusing fonts from /build/public/fonts..."; \
-			mkdir -p public/fonts && cp -r /build/public/fonts/. public/fonts/; \
-		elif [ "$(CONTAINER)" = "1" ]; then \
-			echo "Resolving offline fonts via container..."; \
-			$(EXEC) sh -c 'if [ ! -d "public/fonts" ] || [ -z "$$(ls -A public/fonts 2>/dev/null)" ]; then if [ -d "/build/public/fonts" ] && [ -n "$$(ls -A /build/public/fonts 2>/dev/null)" ]; then echo "Reusing fonts from /build/public/fonts..."; mkdir -p public/fonts && cp -r /build/public/fonts/. public/fonts/; else mkdir -p public/fonts /tmp && [ -f /tmp/fonts.zip ] || curl -fsSL -o /tmp/fonts.zip https://github.com/openmaptiles/fonts/releases/download/v2.0/v2.0.zip && echo "$(FONT_ZIP_SHA256)  /tmp/fonts.zip" | sha256sum -c - && unzip -qo /tmp/fonts.zip -d public/fonts/; fi; fi'; \
-		else \
-			echo "Downloading offline fonts..."; \
-			mkdir -p public/fonts /tmp; \
-			if [ ! -f /tmp/fonts.zip ] || ! echo "$(FONT_ZIP_SHA256)  /tmp/fonts.zip" | sha256sum -c - >/dev/null 2>&1; then \
-				curl -fsSL -o /tmp/fonts.zip https://github.com/openmaptiles/fonts/releases/download/v2.0/v2.0.zip; \
-				echo "$(FONT_ZIP_SHA256)  /tmp/fonts.zip" | sha256sum -c -; \
-			fi; \
-			unzip -qo /tmp/fonts.zip -d public/fonts/; \
-		fi; \
-	fi
-
 .PHONY: build test test-fast check check-fast fmt audit licenses doc docs gate gate-fast clean \
 	build-builder-image build-runtime-image image
 
 # ── CANONICAL DEVELOPMENT TARGETS (Native or Container-Switched) ─────────────
-build: ensure-deps ensure-fonts
+build: ensure-deps
 	$(EXEC) $(CMD_BUILD)
 
 test: ensure-deps
@@ -99,7 +79,7 @@ audit: ensure-deps
 	@test -f INTENT.md || { echo "ERROR: INTENT.md must exist at repository root"; exit 1; }
 	@test -f CONTRIBUTING.md || { echo "ERROR: CONTRIBUTING.md must exist at repository root"; exit 1; }
 	$(EXEC) sh -c '$(CMD_AUDIT)'
-	$(EXEC) npx license-checker --production --failOn '$(DISALLOWED_LICENSES)'
+	$(EXEC) npx license-checker-rseidelsohn --production --failOn '$(DISALLOWED_LICENSES)'
 
 licenses: ensure-deps
 	$(EXEC) $(CMD_LICENSES)
@@ -121,10 +101,10 @@ clean:
 
 # ── CONTAINER IMAGE ASSEMBLY ──────────────────────────────────────────────────
 build-builder-image:
-	podman build $(CONTAINER_FORMAT_ARG) --target builder -t $(IMAGE_NAME)-builder:$(TAG) -t $(IMAGE_NAME)-dev:$(TAG) -f Containerfile .
+	$(CONTAINER_RT) build $(CONTAINER_FORMAT_ARG) --target builder -t $(IMAGE_NAME)-builder:$(TAG) -t $(IMAGE_NAME)-dev:$(TAG) -f Containerfile .
 
 build-runtime-image:
-	podman build $(CONTAINER_FORMAT_ARG) --target runtime -t $(IMAGE_NAME):$(TAG) -f Containerfile .
+	$(CONTAINER_RT) build $(CONTAINER_FORMAT_ARG) --target runtime -t $(IMAGE_NAME):$(TAG) -f Containerfile .
 
 image: build-runtime-image
 

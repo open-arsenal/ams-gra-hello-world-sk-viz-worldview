@@ -1,26 +1,10 @@
 [
   {
-    "name": "go-pmtiles",
-    "version": "1.30.1",
-    "license": "BSD-3-Clause",
-    "source": "https://github.com/protomaps/go-pmtiles",
-    "modified": false,
-    "modifications": ""
-  },
-  {
-    "name": "openmaptiles-fonts",
-    "version": "2.0",
-    "license": "Apache-2.0",
-    "source": "https://github.com/openmaptiles/fonts",
-    "modified": false,
-    "modifications": ""
-  },
-  {
     "name": "maplibre-demotiles",
     "version": "601ae60796ceceda2cbd2ed3d2ea92d17a84be4b",
     "license": "BSD-3-Clause",
     "source": "https://github.com/maplibre/demotiles/blob/601ae60796ceceda2cbd2ed3d2ea92d17a84be4b/pmtiles/vector/style.json",
     "modified": true,
-    "modifications": "World style adapted to runtime-bound HTTP tiles and bundled glyphs; source renamed to map, archive zooms and footer metadata added. Ocean background represented as an embedded fill polygon. Includes unmodified world.pmtiles vector archive (z0-6, SHA-256 9a4f4369aa49590f890b49b4885017d3623c29399c16654c2bd27238d964ae6d, Natural Earth public domain data) seeded at container startup."
+    "modifications": "World style adapted for direct browser-side PMTiles rendering; source renamed to map, archive zooms and footer metadata added, unused glyph URL removed. Ocean background represented as an embedded fill polygon. Includes unmodified world.pmtiles vector archive (z0-6, SHA-256 9a4f4369aa49590f890b49b4885017d3623c29399c16654c2bd27238d964ae6d, Natural Earth public domain data) baked into /usr/share/nginx/html/tiledata/world.pmtiles."
   }
 ]

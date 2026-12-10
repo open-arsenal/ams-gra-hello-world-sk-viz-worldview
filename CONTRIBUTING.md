@@ -12,20 +12,16 @@ Install the following tools for container and version-control operations:
 For default native host execution (`CONTAINER=0`), also install:
 
 - Node.js 24 and npm (matches the Node.js builder base image configured in [`Containerfile`](Containerfile) and [`.gitlab-ci.yml`](.gitlab-ci.yml))
-- `curl`, `unzip`, and `sha256sum`
 
-On the first build, `ensure-fonts` uses `curl`, `unzip`, and `sha256sum` to download OpenMapTiles v2.0 Protocolbuffer Binary Format (PBF) font glyphs.
-
-For containerized execution (`CONTAINER=1`) and continuous integration, `make build-builder-image` builds `worldview-dev:latest` from [`Containerfile`](Containerfile). That image includes Node.js, `bash`, `curl`, `unzip`, `make`, locked npm dependencies, and pre-fetched map and font assets.
+For containerized execution (`CONTAINER=1`) and continuous integration, `make build-builder-image` builds `worldview-dev:latest` from [`Containerfile`](Containerfile). That image includes Node.js, `bash`, `curl`, `make`, locked npm dependencies, and the verified default `world.pmtiles` basemap archive.
 
 ## Building and testing locally
 
 Worldview uses the Unified Makefile Contract (`CONTAINER ?= 0`). By default, Make targets run directly on the host. When `CONTAINER=1` is set, Make runs commands inside the `worldview-dev:latest` Podman container with the repository mounted at `/workspace`.
 
-Target prerequisites resolve dependencies and font assets automatically:
+Target prerequisites resolve dependencies automatically:
 
 - If `node_modules` is absent, `ensure-deps` runs `npm ci` (or copies `/build/node_modules` inside the container).
-- If `public/fonts` is absent or empty, `ensure-fonts` downloads OpenMapTiles fonts `v2.0` into `public/fonts` and verifies the SHA-256 checksum configured in [`Makefile`](Makefile) before extraction.
 
 ```bash
 # Run the full verification gate before opening a Merge Request (MR)
@@ -68,14 +64,14 @@ make clean
 |---|---|
 | `make gate` | Runs `check`, `test`, and `audit`. Run this target before opening an MR. |
 | `make gate-fast` | Runs `check-fast` and `test-fast` for fast local feedback. |
-| `make build` | Runs `ensure-deps` and `ensure-fonts`, then builds the production client bundle into `dist/` (`npm run build` / `vite build`). |
+| `make build` | Runs `ensure-deps`, then builds the production client bundle into `dist/` (`npm run build` / `vite build`). |
 | `make check-fast` | Runs ESLint across `src/` (`npm run lint`). |
 | `make check` | Runs ESLint (`npm run lint`) and builds JSDoc API documentation (`npm run docs`). |
 | `make test-fast` | Runs the Vitest unit test suite once (`npm run test -- --run`). |
 | `make test` | Runs the Vitest unit test suite once (`npm run test -- --run`). |
 | `make fmt` | Applies automatic ESLint fixes across `src/` (`npx eslint --fix src`). |
-| `make audit` | Verifies that `LICENSE` (or `LICENSE.md`), `INTENT.md`, and `CONTRIBUTING.md` exist at the repository root. Runs `npm audit \|\| true` and checks production licenses with `npx license-checker --production --failOn 'GPL-2.0-only;GPL-3.0-only;AGPL-3.0-only;SSPL-1.0;EUPL-1.1;EUPL-1.2'`. |
-| `make licenses` | Generates `THIRD_PARTY_LICENSES.html` for production npm dependencies (`npx license-checker --production --out THIRD_PARTY_LICENSES.html --customPath /dev/null`). |
+| `make audit` | Verifies that `LICENSE` (or `LICENSE.md`), `INTENT.md`, and `CONTRIBUTING.md` exist at the repository root. Runs `npm audit --omit=dev` and checks production licenses with `npx license-checker-rseidelsohn --production --failOn 'GPL-2.0-only;GPL-3.0-only;AGPL-3.0-only;SSPL-1.0;EUPL-1.1;EUPL-1.2'`. |
+| `make licenses` | Generates `THIRD_PARTY_LICENSES.html` for production npm dependencies (`npx license-checker-rseidelsohn --production --out THIRD_PARTY_LICENSES.html --customPath /dev/null`). |
 | `make doc` / `make docs` | Builds JSDoc HTML API documentation into `docs/api/` (`npm run docs` / `jsdoc -c jsdoc.json`). |
 | `make clean` | Removes `dist`, `build`, `.cache`, `tmp`, `coverage`, `docs/api`, `THIRD_PARTY_LICENSES.html`, and `sbom-*.cdx.json`. |
 
@@ -98,10 +94,10 @@ make image
 
 ### Running the stack locally
 
-Use the Compose targets to run the viewer and `tileserver` services defined in [`compose.yaml`](compose.yaml):
+Use the Compose targets to run the `cesiumjs-client` service defined in [`compose.yaml`](compose.yaml):
 
 ```bash
-# Start the configured runtime and tileserver images (podman-compose up)
+# Start the configured runtime image (podman-compose up)
 make compose-up
 
 # Build the runtime image from local source and start the stack
@@ -150,7 +146,7 @@ On merge requests and `main`, the CI pipeline ([`.gitlab-ci.yml`](.gitlab-ci.yml
 - Builds `amd64` and `arm64` runtime images.
 - Runs container scanning, secret detection, Static Application Security Testing (SAST), and Infrastructure as Code (IaC) SAST in the `security` stage.
 - Assembles multi-architecture image manifests.
-- Generates CycloneDX Software Bill of Materials (SBOM) artifacts for the runtime, builder, and `go-pmtiles` tileserver images.
+- Generates CycloneDX Software Bill of Materials (SBOM) artifacts for the runtime and builder images.
 
 All required CI jobs must pass before merge.
 
@@ -161,7 +157,7 @@ Worldview is licensed under the Apache License 2.0. See [`LICENSE`](LICENSE) and
 Third-party dependencies fall into two categories:
 
 - **npm packages:** `make audit` runs `npm audit` and `license-checker`. It fails on disallowed licenses (`GPL-2.0-only`, `GPL-3.0-only`, `AGPL-3.0-only`, `SSPL-1.0`, `EUPL-1.1`, and `EUPL-1.2`). `make licenses` generates `THIRD_PARTY_LICENSES.html`.
-- **Non-npm dependencies** (`go-pmtiles`, `openmaptiles-fonts`, and `maplibre-demotiles`): Declared in [`dependencies.json`](dependencies.json) and tracked in `LICENSES/<name>/`. Each directory contains `LICENSES/<name>/LICENSE` and `LICENSES/<name>/README.md`. The `README.md` file uses YAML Ain't Markup Language (YAML) front matter with `LICENSE:` (Software Package Data Exchange (SPDX) identifier) and `SOURCE:` (upstream URL).
+- **Non-npm dependencies** (`maplibre-demotiles`): Declared in [`dependencies.json`](dependencies.json) and tracked in `LICENSES/<name>/`. Each directory contains `LICENSES/<name>/LICENSE` and `LICENSES/<name>/README.md`. The `README.md` file uses YAML Ain't Markup Language (YAML) front matter with `LICENSE:` (Software Package Data Exchange (SPDX) identifier) and `SOURCE:` (upstream URL).
 
 When adding a new non-npm dependency:
 

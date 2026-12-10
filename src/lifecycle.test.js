@@ -5,8 +5,10 @@ import {
   ENTITY_REAP_AFTER_SECONDS,
   elapsedSinceUpdateSeconds,
   isDomeEligible,
+  isFeedTelemetryStale,
   isTrackReapable,
   isTrackStale,
+  resolveFeedConnectionState,
   trackStatusLabel,
 } from './lifecycle.js';
 
@@ -54,5 +56,88 @@ describe('lifecycle helpers', () => {
     expect(isDomeEligible(2, 7, 1)).toBe(false);
     expect(isDomeEligible(3, 1, 1)).toBe(false);
     expect(isDomeEligible(3, 7, 2)).toBe(false);
+  });
+
+  it('marks a connected-but-silent socket stale once the stale threshold elapses', () => {
+    expect(isFeedTelemetryStale({
+      lastPacketAtMs: null,
+      connectedAtMs: 10_000,
+      nowMs: 14_999,
+      staleAfterSeconds: 5,
+    })).toBe(false);
+
+    expect(isFeedTelemetryStale({
+      lastPacketAtMs: null,
+      connectedAtMs: 10_000,
+      nowMs: 15_000,
+      staleAfterSeconds: 5,
+    })).toBe(true);
+
+    expect(isFeedTelemetryStale({
+      lastPacketAtMs: null,
+      connectedAtMs: null,
+      nowMs: 50_000,
+      staleAfterSeconds: 5,
+    })).toBe(false);
+  });
+
+  it('tracks freshness by last applied packet and preserves stale status until a fresh packet is applied', () => {
+    expect(isFeedTelemetryStale({
+      lastPacketAtMs: 20_000,
+      connectedAtMs: 10_000,
+      nowMs: 24_999,
+      staleAfterSeconds: 5,
+    })).toBe(false);
+
+    expect(isFeedTelemetryStale({
+      lastPacketAtMs: 20_000,
+      connectedAtMs: 10_000,
+      nowMs: 25_000,
+      staleAfterSeconds: 5,
+    })).toBe(true);
+
+    // Disconnected socket with an old applied packet stays stale while disconnected.
+    expect(isFeedTelemetryStale({
+      lastPacketAtMs: 20_000,
+      connectedAtMs: null,
+      nowMs: 30_000,
+      staleAfterSeconds: 5,
+    })).toBe(true);
+
+    // Fresh reconnect gets one threshold window before going stale if silent.
+    expect(isFeedTelemetryStale({
+      lastPacketAtMs: 20_000,
+      connectedAtMs: 32_000,
+      nowMs: 35_000,
+      staleAfterSeconds: 5,
+    })).toBe(false);
+    expect(isFeedTelemetryStale({
+      lastPacketAtMs: 20_000,
+      connectedAtMs: 32_000,
+      nowMs: 37_000,
+      staleAfterSeconds: 5,
+    })).toBe(true);
+
+    // Invalid nowMs or fallback threshold handles edge inputs safely.
+    expect(isFeedTelemetryStale({
+      lastPacketAtMs: 10_000,
+      connectedAtMs: 10_000,
+      nowMs: Number.NaN,
+    })).toBe(false);
+    expect(isFeedTelemetryStale({
+      lastPacketAtMs: 10_000,
+      connectedAtMs: 10_000,
+      nowMs: 10_000 + ENTITY_STALE_AFTER_SECONDS * 1000,
+      staleAfterSeconds: 0,
+    })).toBe(true);
+  });
+
+  it('transitions Live <-> Stale only for connected socket states', () => {
+    expect(resolveFeedConnectionState('Live', true)).toBe('Stale');
+    expect(resolveFeedConnectionState('Live', false)).toBe('Live');
+    expect(resolveFeedConnectionState('Stale', false)).toBe('Live');
+    expect(resolveFeedConnectionState('Stale', true)).toBe('Stale');
+    expect(resolveFeedConnectionState('Connecting', true)).toBe('Connecting');
+    expect(resolveFeedConnectionState('Reconnecting', false)).toBe('Reconnecting');
   });
 });

@@ -41,11 +41,10 @@ docker-compose.override.yaml
 # === Node / frontend ===
 node_modules/
 /dist/
-/public/fonts/
+/public/tiledata/
 /public/runtime-config.js
 /vite.log
 /test.mvt
-/client/public/fonts
 /docs/api
 
 # === Tile data ===

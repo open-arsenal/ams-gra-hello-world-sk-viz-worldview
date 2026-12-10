@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EntityCollection, JulianDate } from 'cesium';
 
 import { applyRfPulseVisibility, removeRfPulses, tickRfPulses } from './rfpulse.js';
 
@@ -100,6 +101,32 @@ describe('rf pulse helpers', () => {
 
     expect(pulse.color).toBe(firstColorRef);
     expect(pulse.color.alpha).not.toBeCloseTo(alphaAfterFirstTick, 5);
+  });
+
+  it('updates the existing Cesium outline property through fade and expiry', () => {
+    const viewer = { entities: new EntityCollection() };
+    const tracked = createTrackedEntity();
+    const tracks = { 'tower-1': tracked };
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(11_000);
+    tickRfPulses(viewer, tracks);
+    const pulse = tracked.rfPulses[0];
+    const outline = pulse.entity.ellipse.outlineColor;
+    const time = new JulianDate();
+    expect(outline.getValue(time).alpha).toBeCloseTo(0.8);
+    const changed = vi.fn();
+    outline.definitionChanged.addEventListener(changed);
+    tracked.rfEmitting = false;
+
+    for (const [now, alpha] of [[11_900, 0.728], [12_500, 0.6], [14_000, 0]]) {
+      clock.mockReturnValue(now);
+      tickRfPulses(viewer, tracks);
+      expect(pulse.entity.ellipse.outlineColor).toBe(outline);
+      expect(outline.getValue(time).alpha).toBeCloseTo(alpha, 8);
+    }
+    expect(changed).toHaveBeenCalledTimes(3);
+    clock.mockReturnValue(14_010);
+    tickRfPulses(viewer, tracks);
+    expect(viewer.entities.contains(pulse.entity)).toBe(false);
   });
 
   it('removes and hides pulses with explicit helper functions', () => {

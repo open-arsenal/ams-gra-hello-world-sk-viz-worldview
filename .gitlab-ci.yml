@@ -1,26 +1,7 @@
 include:
-  - component: $CI_SERVER_FQDN/$HELLO_WORLD_SK_NAMESPACE/ci-components/hwsk-service@v1.3.1
+  - component: $CI_SERVER_FQDN/$HELLO_WORLD_SK_NAMESPACE/ci-components/hwsk-service@v2.0.1
     inputs:
       project_name: "worldview"
-      builder_image_base: "docker.io/library/node:24.11.0-alpine"
-      runtime_image_base: "docker.io/library/nginx:1.31.6-alpine"
 
 variables:
-  TILESERVER_IMAGE: "docker.io/protomaps/go-pmtiles:v1.30.1"
-
-.sbom-base:
-  script:
-    - |
-      TARGET_TAG="${CI_COMMIT_SHORT_SHA}"
-      if [[ -n "${CI_COMMIT_TAG:-}" ]]; then
-        TARGET_TAG="${CI_COMMIT_TAG}"
-      fi
-      syft --platform "linux/${ARCH}" registry:"${CI_REGISTRY_IMAGE}:${TARGET_TAG}" -o cyclonedx-json > "sbom-runtime-${ARCH}.cdx.json"
-      syft --platform "linux/${ARCH}" registry:"${CI_REGISTRY_IMAGE}/builder:${TARGET_TAG}" -o cyclonedx-json > "sbom-builder-${ARCH}.cdx.json"
-      syft --platform "linux/${ARCH}" registry:"${TILESERVER_IMAGE}" -o cyclonedx-json > "sbom-tileserver-${ARCH}.cdx.json"
-  artifacts:
-    paths:
-      - "sbom-runtime-${ARCH}.cdx.json"
-      - "sbom-builder-${ARCH}.cdx.json"
-      - "sbom-tileserver-${ARCH}.cdx.json"
-    expire_in: 90 days
+  SAST_EXCLUDED_PATHS: "tmp"

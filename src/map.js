@@ -1,4 +1,4 @@
-import { loadMapStyle, MapError } from './map-style.js';
+import { createPmtilesArchive, loadMapStyle, MapError } from './map-style.js';
 
 /**
  * Start optional mapping without delaying application startup.
@@ -57,7 +57,14 @@ export function startOptionalMap(viewer, config, { createProvider, status, attri
   }
 
   async function initialize() {
-    const style = await loadMapStyle(config, { signal: controller.signal, fetchImpl });
+    const pmtilesArchive = !config.mapErrors.length && config.pmtilesUrl
+      ? createPmtilesArchive(config.pmtilesUrl, { fetchImpl })
+      : null;
+    const style = await loadMapStyle(config, {
+      signal: controller.signal,
+      fetchImpl,
+      pmtilesArchive,
+    });
     if (stopped) return;
     const metadata = style.metadata.worldview;
     if (attribution) {
@@ -73,10 +80,12 @@ export function startOptionalMap(viewer, config, { createProvider, status, attri
       timer = setTimeout(() => reject(new MapError('provider-timeout', 'Map provider initialization timed out.')), 10000);
     });
     // A factory can settle after timeout/unload. Never attach that late provider.
-    const pending = Promise.resolve().then(() => createProvider(style, {
+    const providerOptions = {
       minimumLevel: style.sources.map.minzoom,
       maximumLevel: style.sources.map.maxzoom,
-    })).then(value => {
+      ...(pmtilesArchive ? { pmtilesArchive } : {}),
+    };
+    const pending = Promise.resolve().then(() => createProvider(style, providerOptions)).then(value => {
       provider = value;
       if (stopped) {
         destroyProvider(value);

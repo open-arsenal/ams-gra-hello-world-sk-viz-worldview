@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { Event, ImageryLayerCollection, WebMercatorTilingScheme } from 'cesium';
+import { PMTiles } from 'pmtiles';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveAppConfig } from './config.js';
 import { startOptionalMap } from './map.js';
@@ -71,12 +72,14 @@ describe('optional map lifecycle', () => {
     expect(status.hidden).toBe(true);
   });
 
-  it('leaves the grid usable when local metadata is unavailable', async () => {
+  it('leaves the grid usable when the local PMTiles archive is unavailable', async () => {
     const imageryLayers = new ImageryLayerCollection();
     const grid = imageryLayers.addImageryProvider({ tilingScheme });
     const status = { dataset: {} };
     const createProvider = vi.fn();
-    const fetchImpl = vi.fn().mockResolvedValueOnce(response(style())).mockResolvedValueOnce({ ok: false });
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(response(style()))
+      .mockResolvedValueOnce({ ok: false, status: 404 });
     const map = startOptionalMap({ imageryLayers }, resolveAppConfig({ runtimeConfig: {} }), { status, createProvider, fetchImpl });
     maps.push(map);
     await map.ready;
@@ -86,6 +89,36 @@ describe('optional map lifecycle', () => {
     expect(createProvider).not.toHaveBeenCalled();
     expect(imageryLayers.get(0)).toBe(grid);
     expect(imageryLayers.length).toBe(1);
+  });
+
+  it('passes the preflighted PMTiles archive instance to createProvider in direct PMTiles mode', async () => {
+    const imageryLayers = new ImageryLayerCollection();
+    imageryLayers.addImageryProvider({ tilingScheme });
+    const provider = { errorEvent: new Event(), isDestroyed: false, tilingScheme, destroy: vi.fn() };
+    const status = { dataset: {} };
+    const attribution = { hidden: true };
+    const createProvider = vi.fn().mockResolvedValue(provider);
+    const fetchImpl = vi.fn().mockResolvedValueOnce(response(style()));
+    const metadataSpy = vi.spyOn(PMTiles.prototype, 'getMetadata').mockResolvedValue({
+      vector_layers: [{ id: 'countries' }, { id: 'geolines' }, { id: 'centroids' }],
+    });
+
+    const map = startOptionalMap(
+      { imageryLayers },
+      resolveAppConfig({ runtimeConfig: {} }),
+      { status, attribution, createProvider, fetchImpl },
+    );
+    maps.push(map);
+    await map.ready;
+
+    expect(metadataSpy).toHaveBeenCalledTimes(1);
+    expect(createProvider).toHaveBeenCalledTimes(1);
+    const [boundStyle, providerOptions] = createProvider.mock.calls[0];
+    expect(boundStyle.sources.map.tiles).toBeUndefined();
+    expect(providerOptions.pmtilesArchive).toBeInstanceOf(PMTiles);
+    expect(metadataSpy.mock.instances[0]).toBe(providerOptions.pmtilesArchive);
+    expect(providerOptions.pmtilesArchive.source.getKey()).toBe('/tiledata/world.pmtiles');
+    expect(status.dataset.state).toBe('enabled');
   });
 
   it('isolates provider initialization failures', async () => {
